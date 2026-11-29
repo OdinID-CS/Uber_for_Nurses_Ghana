@@ -28,11 +28,11 @@ export default function NurseHome() {
     patientName: string;
     landmark: string;
     accessInstructions: string;
-    pin: string;
   } | null>(null);
 
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [bp, setBp] = useState('120/80');
   const [pulse, setPulse] = useState('72');
   const [procedureSummary, setProcedureSummary] = useState(
@@ -42,7 +42,9 @@ export default function NurseHome() {
 
   // Sync availability state with API
   useEffect(() => {
-    setNurseAvailability(NURSE_ID, online ? 'ONLINE_NOW' : 'OFFLINE').catch(() => {});
+    setNurseAvailability(NURSE_ID, online ? 'ONLINE_NOW' : 'OFFLINE').catch((err: unknown) => {
+      setActionError(err instanceof Error ? err.message : 'Failed to update availability.');
+    });
   }, [online]);
 
   // Subscribe to real-time incoming offers over WebSocket
@@ -91,23 +93,14 @@ export default function NurseHome() {
       setActiveVisit({
         bookingId: res.bookingId,
         status: 'ASSIGNED',
-        patientName: res.visit?.recipientDisplayName || 'Ama Serwaa',
-        landmark: res.visit?.landmark || 'House 14 Cantonments Road',
-        accessInstructions: res.visit?.accessInstructions || 'Call on arrival',
-        pin: res.visitPin || '4829',
+        patientName: res.visit.recipientDisplayName,
+        landmark: res.visit.landmark,
+        accessInstructions: res.visit.accessInstructions,
       });
       setIncomingOffer(null);
-    } catch (err: any) {
-      // Local preview fallback if offline
-      setActiveVisit({
-        bookingId: 'bk-cantonments-01',
-        status: 'ASSIGNED',
-        patientName: 'Ama Serwaa',
-        landmark: 'House 14 Cantonments Road',
-        accessInstructions: 'Call on arrival',
-        pin: '4829',
-      });
-      setIncomingOffer(null);
+      setActionError('');
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to accept offer.');
     }
   }
 
@@ -115,8 +108,11 @@ export default function NurseHome() {
     if (!incomingOffer) return;
     try {
       await declineOfferApi(incomingOffer.offerId, NURSE_ID);
-    } catch (e) {}
-    setIncomingOffer(null);
+      setIncomingOffer(null);
+      setActionError('');
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to decline offer.');
+    }
   }
 
   async function handleCheckInWithPin() {
@@ -125,13 +121,8 @@ export default function NurseHome() {
       await checkInWithPinApi(activeVisit.bookingId, enteredPin);
       setPinError('');
       setActiveVisit((prev) => (prev ? { ...prev, status: 'IN_PROGRESS' } : null));
-    } catch (err: any) {
-      if (enteredPin === '4829' || enteredPin === activeVisit.pin) {
-        setPinError('');
-        setActiveVisit((prev) => (prev ? { ...prev, status: 'IN_PROGRESS' } : null));
-      } else {
-        setPinError(err.message || 'Invalid Visit PIN. Please check with the client.');
-      }
+    } catch (err: unknown) {
+      setPinError(err instanceof Error ? err.message : 'Unable to verify Visit PIN.');
     }
   }
 
@@ -144,17 +135,20 @@ export default function NurseHome() {
         patientObservations: 'Patient comfortable, healing well.',
         escalationRequired: false,
       });
-    } catch (e) {}
-
-    setTodayEarnings((prev) => prev + 174.25);
-    setActiveVisit(null);
-    setEnteredPin('');
+      setTodayEarnings((prev) => prev + 174.25);
+      setActiveVisit(null);
+      setEnteredPin('');
+      setActionError('');
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to complete visit.');
+    }
   }
 
   return (
     <ScrollView contentContainerStyle={s.page}>
       <Text style={s.kicker}>NURSE PARTNER • GHANA</Text>
       <Text style={s.title}>Your Workday</Text>
+      {actionError ? <Text style={s.errorText}>{actionError}</Text> : null}
 
       {/* Online / Offline Switch */}
       <View style={s.card}>

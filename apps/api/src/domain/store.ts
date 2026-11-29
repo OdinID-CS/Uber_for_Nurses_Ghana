@@ -615,7 +615,7 @@ export class MemoryStore {
       throw new BookingNotCancellableException('Booking must be assigned before checking in');
     }
 
-    if (booking.visitPin && enteredPin && enteredPin !== booking.visitPin) {
+    if (!enteredPin || !booking.visitPin || enteredPin !== booking.visitPin) {
       throw new InvalidPinException();
     }
 

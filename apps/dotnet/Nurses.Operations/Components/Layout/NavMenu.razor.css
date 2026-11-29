@@ -1,0 +1,45 @@
+.top-row {
+    min-height: 90px;
+    display: flex;
+    align-items: center;
+    padding: 20px;
+}
+
+.container-fluid {
+    display: flex;
+    flex-direction: column;
+}
+
+.navbar-brand {
+    color: #fff;
+    font-size: 19px;
+    font-weight: 750;
+    text-decoration: none;
+}
+
+.brand-caption {
+    color: #8fa89e;
+    font-size: 10px;
+    letter-spacing: 1px;
+}
+
+.nav-scrollable {
+    padding: 10px;
+}
+
+.nav-item {
+    padding: 4px 0;
+}
+
+.nav-item ::deep .nav-link {
+    color: #c7d9d2;
+    text-decoration: none;
+    border-radius: 8px;
+    padding: 11px 12px;
+}
+
+.nav-item ::deep .nav-link.active,
+.nav-item ::deep .nav-link:hover {
+    background: #147a5b;
+    color: #fff;
+}

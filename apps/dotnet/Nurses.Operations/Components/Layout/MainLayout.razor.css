@@ -1,0 +1,35 @@
+.page {
+    display: flex;
+    min-height: 100vh;
+}
+
+.sidebar {
+    width: 250px;
+    flex: 0 0 250px;
+    background: #0f241f;
+}
+
+main {
+    flex: 1;
+    min-width: 0;
+}
+
+.content {
+    max-width: 1480px;
+    margin: 0 auto;
+    padding: 32px;
+}
+
+@media (max-width: 720px) {
+    .page {
+        display: block;
+    }
+
+    .sidebar {
+        width: 100%;
+    }
+
+    .content {
+        padding: 18px;
+    }
+}

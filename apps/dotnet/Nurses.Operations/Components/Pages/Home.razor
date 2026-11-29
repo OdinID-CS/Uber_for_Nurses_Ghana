@@ -1,0 +1,187 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@using System.Net.Http.Json
+@inject HttpClient Api
+
+<PageTitle>Operations | Uber for Nurses</PageTitle>
+
+<header class="dashboard-header">
+    <div>
+        <p class="eyebrow">GREATER ACCRA SERVICE AREA</p>
+        <h1>Service Operations Center</h1>
+        <p>Cantonments · Osu · East Legon · Airport</p>
+    </div>
+    <span class="connection @(loadError is null ? "online" : "offline")">
+        @(loadError is null ? "API connected" : "API unavailable")
+    </span>
+</header>
+
+@if (loadError is not null)
+{
+    <div class="notice error" role="alert">@loadError</div>
+}
+
+<section class="metrics">
+    <article class="metric-card"><span>Active care requests</span><strong>@bookings.Count(b => b.Status is "SEARCHING" or "ASSIGNED" or "IN_PROGRESS")</strong></article>
+    <article class="metric-card"><span>Pending nurse approvals</span><strong>@nurses.Length</strong></article>
+    <article class="metric-card"><span>Payment records</span><strong>@payments.Length</strong></article>
+    <article class="metric-card"><span>Open incidents</span><strong>@incidents.Length</strong></article>
+</section>
+
+<nav class="tabs" aria-label="Operations views">
+    <button class="@(activeTab == "dispatch" ? "selected" : "")" @onclick='() => activeTab = "dispatch"'>Live Dispatch</button>
+    <button class="@(activeTab == "credentials" ? "selected" : "")" @onclick='() => activeTab = "credentials"'>Nurse Credentials</button>
+    <button class="@(activeTab == "payments" ? "selected" : "")" @onclick='() => activeTab = "payments"'>Finances &amp; MoMo</button>
+    <button class="@(activeTab == "safety" ? "selected" : "")" @onclick='() => activeTab = "safety"'>Clinical Safety</button>
+    <button class="refresh" @onclick="LoadAsync" disabled="@loading">Refresh</button>
+</nav>
+
+@if (loading)
+{
+    <p class="empty">Loading operations data…</p>
+}
+else if (activeTab == "dispatch")
+{
+    <section class="panel">
+        <h2>Care requests and dispatch</h2>
+        @if (bookings.Length == 0)
+        {
+            <p class="empty">No care requests available.</p>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Booking</th><th>Service</th><th>Status</th><th>Assigned nurse</th><th>Amount</th><th>Created</th></tr></thead>
+                    <tbody>
+                    @foreach (var booking in bookings)
+                    {
+                        <tr>
+                            <td><code>@booking.Id[..Math.Min(12, booking.Id.Length)]</code></td>
+                            <td>@booking.ServiceId.Replace('_', ' ')</td>
+                            <td><span class="status">@booking.Status</span></td>
+                            <td>@(booking.AssignedNurse?.DisplayName ?? "Awaiting acceptance")</td>
+                            <td>GH₵ @((booking.TotalAmountMinor / 100m).ToString("N2"))</td>
+                            <td>@booking.CreatedAt.ToLocalTime().ToString("g")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+else if (activeTab == "credentials")
+{
+    <section class="panel">
+        <h2>Pending credential reviews</h2>
+        @if (nurses.Length == 0)
+        {
+            <p class="empty">No nurse credentials are awaiting review.</p>
+        }
+        else
+        {
+            @foreach (var nurse in nurses)
+            {
+                <article class="review-card">
+                    <div><strong>@nurse.DisplayName</strong><span>@nurse.Cadre · @nurse.CredentialNumber</span></div>
+                    <button class="primary" @onclick="() => ApproveAsync(nurse.Id)">Approve</button>
+                </article>
+            }
+        }
+    </section>
+}
+else if (activeTab == "payments")
+{
+    <section class="panel">
+        <h2>Payment records</h2>
+        <p class="notice">Payment provider integration is not configured. These records are not proof of a real authorization or payout.</p>
+        @if (payments.Length == 0)
+        {
+            <p class="empty">No payment records available.</p>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Booking</th><th>Provider</th><th>Status</th><th>Total</th><th>Nurse share</th><th>Created</th></tr></thead>
+                    <tbody>
+                    @foreach (var payment in payments)
+                    {
+                        <tr><td><code>@payment.BookingId[..Math.Min(12, payment.BookingId.Length)]</code></td><td>@payment.Provider</td><td>@payment.Status</td><td>GH₵ @((payment.AmountMinor / 100m).ToString("N2"))</td><td>GH₵ @((payment.NursePayoutMinor / 100m).ToString("N2"))</td><td>@payment.CreatedAt.ToLocalTime().ToString("g")</td></tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+else
+{
+    <section class="panel">
+        <h2>Clinical safety incidents</h2>
+        @if (incidents.Length == 0)
+        {
+            <p class="empty">No incidents reported.</p>
+        }
+        else
+        {
+            @foreach (var incident in incidents)
+            {
+                <article class="incident-card"><strong>@incident.Severity · @incident.Category</strong><p>@incident.Description</p><span>Booking @incident.BookingId · @incident.Status</span></article>
+            }
+        }
+    </section>
+}
+
+@code {
+    private BookingView[] bookings = [];
+    private NurseView[] nurses = [];
+    private PaymentView[] payments = [];
+    private IncidentView[] incidents = [];
+    private string activeTab = "dispatch";
+    private string? loadError;
+    private bool loading;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        loadError = null;
+        try
+        {
+            bookings = await Api.GetFromJsonAsync<BookingView[]>("/v1/bookings") ?? [];
+            nurses = await Api.GetFromJsonAsync<NurseView[]>("/v1/admin/nurses/pending") ?? [];
+            payments = await Api.GetFromJsonAsync<PaymentView[]>("/v1/admin/payments") ?? [];
+            incidents = await Api.GetFromJsonAsync<IncidentView[]>("/v1/admin/incidents") ?? [];
+        }
+        catch (HttpRequestException)
+        {
+            loadError = "Could not connect to the API. Start the ASP.NET Core API and refresh.";
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task ApproveAsync(string nurseId)
+    {
+        try
+        {
+            using var response = await Api.PostAsJsonAsync($"/v1/admin/nurses/{Uri.EscapeDataString(nurseId)}/approve", new { reviewer = "Operations reviewer" });
+            response.EnsureSuccessStatusCode();
+            await LoadAsync();
+        }
+        catch (HttpRequestException)
+        {
+            loadError = "Credential approval failed. No local status was changed.";
+        }
+    }
+
+    private sealed record BookingView(string Id, string ServiceId, string Status, int TotalAmountMinor, DateTimeOffset CreatedAt, NurseView? AssignedNurse);
+    private sealed record NurseView(string Id, string DisplayName, string Cadre, string CredentialNumber);
+    private sealed record PaymentView(string BookingId, string Provider, string Status, int AmountMinor, int NursePayoutMinor, DateTimeOffset CreatedAt);
+    private sealed record IncidentView(string BookingId, string Category, string Severity, string Description, string Status);
+}

@@ -142,6 +142,12 @@ describe('Uber for Nurses Dispatch & Clinical Safety API (e2e)', () => {
     expect(bookingRes.body.assignedNurse.displayName).toBe('Florence Mensah');
 
     // 5. Nurse checks in with PIN
+    // Missing PIN is rejected
+    const missingPinRes = await request(app.getHttpServer())
+      .post(`/v1/bookings/${bookingId}/check-in`)
+      .send({});
+    expect(missingPinRes.status).toBe(400);
+
     // Wrong PIN rejected
     const badPinRes = await request(app.getHttpServer())
       .post(`/v1/bookings/${bookingId}/check-in`)

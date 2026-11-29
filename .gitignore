@@ -10,5 +10,8 @@ coverage/
 .env.*
 !.env.example
 *.log
+**/bin/
+**/obj/
+**/.dart_tool/
 .DS_Store
 Thumbs.db

@@ -25,6 +25,15 @@ The workspace setup is fully complete and verified runnable:
 - **`apps/client-mobile`**: Expo Router family booking app with live quote calculations, matching radar, and 4-digit Visit PIN verification.
 - **`apps/nurse-mobile`**: Expo Router nurse partner app with live WebSocket offer alerts, 45s countdown timer, client PIN check-in, and clinical checklist check-out.
 
+## Stack migration status
+
+A replacement ASP.NET Core 10 solution and Blazor operations dashboard are being built under `apps/dotnet`. This is an incomplete migration checkpoint: the API currently uses in-memory demo state and has no authentication or production payment integration. Do not use it with real patient data or expose it publicly. Flutter replacements for the two Expo apps are still pending; the existing apps remain unchanged until feature parity is reached.
+
+Validate the current .NET checkpoint with:
+```bash
+dotnet test apps/dotnet/UberForNurses.sln
+```
+
 ## Running the apps
 
 Install all dependencies across the monorepo:

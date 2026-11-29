@@ -1,0 +1,6 @@
+@Nurses.Api_HostAddress = http://localhost:5262
+
+GET {{Nurses.Api_HostAddress}}/health
+Accept: application/json
+
+###

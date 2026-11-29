@@ -1,0 +1,495 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+
+namespace Nurses.Api;
+
+public sealed class DispatchStore
+{
+    private static readonly IReadOnlyDictionary<string, ServiceDefinition> Services =
+        new Dictionary<string, ServiceDefinition>(StringComparer.Ordinal)
+        {
+            ["home_wound_care"] = new("Home Wound Care", 18_000, 60, "wound_care"),
+            ["post_discharge_support"] = new("Post-Discharge Support", 15_000, 60, "general_nursing"),
+            ["older_adult_support"] = new("Older Adult Care & Monitoring", 14_000, 90, "geriatric_care")
+        };
+
+    private readonly ConcurrentDictionary<string, NurseProfile> _nurses = new();
+    private readonly ConcurrentDictionary<string, QuoteResponse> _quotes = new();
+    private readonly ConcurrentDictionary<string, Booking> _bookings = new();
+    private readonly ConcurrentDictionary<string, Offer> _offers = new();
+    private readonly ConcurrentDictionary<string, DispatchRound> _rounds = new();
+    private readonly ConcurrentDictionary<string, PaymentTransaction> _payments = new();
+    private readonly ConcurrentDictionary<string, IncidentReport> _incidents = new();
+    private readonly ConcurrentDictionary<string, object> _bookingLocks = new();
+    private readonly ConcurrentDictionary<string, CareRequestResult> _idempotency = new();
+    private readonly object _requestGate = new();
+
+    public DispatchStore()
+    {
+        Seed();
+    }
+
+    public QuoteResponse CreateQuote(QuoteRequest request)
+    {
+        if (!Services.TryGetValue(request.ServiceId, out var service))
+        {
+            throw new DispatchException(400, "INVALID_SERVICE", "Requested service is not in the service catalog.");
+        }
+
+        ValidateCoordinates(request.Location);
+        if (request.DurationMinutes <= 0 || request.ScheduledStart <= DateTimeOffset.UtcNow)
+        {
+            throw new DispatchException(400, "INVALID_REQUEST", "Visit time and duration must be valid.");
+        }
+
+        var quote = new QuoteResponse(
+            Guid.NewGuid().ToString(),
+            request.ServiceId,
+            service.Name,
+            "GHS",
+            service.BaseAmountMinor,
+            2_500,
+            service.BaseAmountMinor + 2_500,
+            DateTimeOffset.UtcNow.AddMinutes(15),
+            "2026-v1");
+        _quotes[quote.QuoteId] = quote;
+        return quote;
+    }
+
+    public CareRequestResult CreateCareRequest(CareRequest request, string? idempotencyKey)
+    {
+        lock (_requestGate)
+        {
+            if (!string.IsNullOrWhiteSpace(idempotencyKey) && _idempotency.TryGetValue(idempotencyKey, out var cached))
+            {
+                return cached;
+            }
+
+            if (!_quotes.TryGetValue(request.QuoteId, out var quote) ||
+                quote.QuoteExpiresAt <= DateTimeOffset.UtcNow ||
+                quote.ServiceId != request.ServiceId)
+            {
+                throw new DispatchException(400, "QUOTE_EXPIRED", "The quote is missing, expired, or for another service.");
+            }
+
+            ValidateCoordinates(request.Location);
+            if (string.IsNullOrWhiteSpace(request.AddressPrivate) ||
+                string.IsNullOrWhiteSpace(request.RecipientDisplayName) ||
+                request.DurationMinutes <= 0)
+            {
+                throw new DispatchException(400, "INVALID_REQUEST", "Required booking details are missing.");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var booking = new Booking
+            {
+                Id = Guid.NewGuid().ToString(),
+                QuoteId = quote.QuoteId,
+                ServiceId = quote.ServiceId,
+                ScheduledStart = request.ScheduledStart,
+                DurationMinutes = request.DurationMinutes,
+                Location = request.Location,
+                AddressPrivate = request.AddressPrivate,
+                Landmark = request.Landmark,
+                AccessInstructions = request.AccessInstructions,
+                CareSummaryPrivate = request.CareSummaryPrivate,
+                RecipientDisplayName = request.RecipientDisplayName,
+                RecipientPhone = request.RecipientPhone,
+                TotalAmountMinor = quote.TotalAmountMinor,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            _bookings[booking.Id] = booking;
+            _payments[booking.Id] = new PaymentTransaction(
+                Guid.NewGuid().ToString(),
+                booking.Id,
+                "UNCONFIGURED",
+                "SIMULATED",
+                booking.TotalAmountMinor,
+                "PENDING",
+                (int)Math.Round(booking.TotalAmountMinor * 0.85),
+                booking.TotalAmountMinor - (int)Math.Round(booking.TotalAmountMinor * 0.85),
+                booking.RecipientPhone,
+                now);
+
+            var round = CreateRound(booking, 1, 15);
+            var result = new CareRequestResult(booking, round);
+            if (!string.IsNullOrWhiteSpace(idempotencyKey))
+            {
+                _idempotency[idempotencyKey] = result;
+            }
+            return result;
+        }
+    }
+
+    public NurseProfile[] GetPendingNurses() =>
+        _nurses.Values.Where(nurse => nurse.CredentialStatus == "PENDING_REVIEW").ToArray();
+
+    public NurseProfile[] GetNurses() => _nurses.Values.ToArray();
+
+    public NurseProfile ApproveNurse(string id, string? reviewer)
+    {
+        var nurse = GetNurse(id);
+        var updated = nurse with
+        {
+            CredentialStatus = "APPROVED",
+            ReviewedBy = string.IsNullOrWhiteSpace(reviewer) ? "Operations reviewer" : reviewer
+        };
+        _nurses[id] = updated;
+        return updated;
+    }
+
+    public NurseProfile RejectNurse(string id, string? reviewer, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new DispatchException(400, "REJECTION_REASON_REQUIRED", "A rejection reason is required.");
+        }
+
+        var nurse = GetNurse(id);
+        var updated = nurse with
+        {
+            CredentialStatus = "REJECTED",
+            ReviewedBy = string.IsNullOrWhiteSpace(reviewer) ? "Operations reviewer" : reviewer,
+            RejectionReason = reason
+        };
+        _nurses[id] = updated;
+        return updated;
+    }
+
+    public NurseAvailability UpdateAvailability(string nurseId, AvailabilityUpdate update)
+    {
+        if (string.IsNullOrWhiteSpace(nurseId))
+        {
+            throw new DispatchException(400, "NURSE_REQUIRED", "Nurse identity is required.");
+        }
+        if (update.Mode is not ("ONLINE_NOW" or "OFFLINE") || update.MaxTravelKm <= 0)
+        {
+            throw new DispatchException(400, "INVALID_AVAILABILITY", "Availability mode or travel radius is invalid.");
+        }
+
+        var nurse = GetNurse(nurseId);
+        var availability = new NurseAvailability(
+            nurse.Id,
+            update.Mode,
+            update.ServiceZoneIds,
+            update.MaxTravelKm,
+            update.AcceptedServiceIds,
+            update.LocationConsent,
+            DateTimeOffset.UtcNow);
+        _nurses[nurseId] = nurse with { Availability = availability };
+        return availability;
+    }
+
+    public Offer[] GetNurseOffers(string nurseId) =>
+        _offers.Values.Where(offer => offer.NurseId == nurseId).ToArray();
+
+    public object AcceptOffer(string offerId, string nurseId, string? idempotencyKey)
+    {
+        if (!string.IsNullOrWhiteSpace(idempotencyKey) &&
+            _idempotency.TryGetValue($"accept:{idempotencyKey}", out var cached))
+        {
+            return new
+            {
+                bookingId = cached.Booking.Id,
+                status = cached.Booking.Status,
+                version = cached.Booking.Version,
+                assignedNurseId = cached.Booking.AssignedNurseId,
+                acceptedAt = cached.Booking.AcceptedAt,
+                visitPin = cached.Booking.VisitPin
+            };
+        }
+
+        if (!_offers.TryGetValue(offerId, out var offer))
+        {
+            throw new DispatchException(404, "OFFER_NOT_FOUND", "Offer was not found.");
+        }
+
+        var booking = GetBooking(offer.BookingId);
+        var bookingLock = _bookingLocks.GetOrAdd(booking.Id, _ => new object());
+        lock (bookingLock)
+        {
+            if (offer.NurseId != nurseId)
+            {
+                throw new DispatchException(409, "OFFER_CLOSED", "Offer belongs to another nurse.");
+            }
+            if (offer.ExpiresAt <= DateTimeOffset.UtcNow || offer.Status != "OPEN")
+            {
+                _offers[offerId] = offer with { Status = offer.ExpiresAt <= DateTimeOffset.UtcNow ? "EXPIRED" : offer.Status };
+                throw new DispatchException(409, "OFFER_CLOSED", "Offer is no longer open.");
+            }
+            if (booking.Status != "SEARCHING" || booking.AssignedNurseId is not null)
+            {
+                throw new DispatchException(409, "OFFER_CLOSED", "Another nurse has already accepted this booking.");
+            }
+
+            var nurse = GetNurse(nurseId);
+            if (nurse.CredentialStatus != "APPROVED" || nurse.Availability.Mode != "ONLINE_NOW")
+            {
+                throw new DispatchException(409, "NO_LONGER_ELIGIBLE", "Nurse is no longer eligible.");
+            }
+
+            var acceptedAt = DateTimeOffset.UtcNow;
+            var pin = RandomNumberGenerator.GetInt32(1000, 10_000).ToString();
+            booking.Status = "ASSIGNED";
+            booking.AssignedNurseId = nurse.Id;
+            booking.AssignedNurse = new NurseSummary(nurse.Id, nurse.DisplayName, nurse.Cadre, nurse.Rating, nurse.Phone);
+            booking.VisitPin = pin;
+            booking.AcceptedAt = acceptedAt;
+            booking.Version++;
+            booking.UpdatedAt = acceptedAt;
+            _offers[offerId] = offer with { Status = "ACCEPTED" };
+
+            foreach (var sibling in _rounds[offer.RoundId].Offers)
+            {
+                if (sibling.OfferId != offerId && sibling.Status == "OPEN")
+                {
+                    _offers[sibling.OfferId] = sibling with { Status = "CLOSED" };
+                }
+            }
+
+            var result = new
+            {
+                bookingId = booking.Id,
+                status = booking.Status,
+                version = booking.Version,
+                assignedNurseId = nurse.Id,
+                acceptedAt,
+                visitPin = pin,
+                visit = new
+                {
+                    booking.RecipientDisplayName,
+                    booking.AddressPrivate,
+                    booking.Landmark,
+                    booking.AccessInstructions,
+                    booking.CareSummaryPrivate,
+                    booking.ScheduledStart,
+                    booking.DurationMinutes
+                }
+            };
+
+            if (!string.IsNullOrWhiteSpace(idempotencyKey))
+            {
+                _idempotency[$"accept:{idempotencyKey}"] = new CareRequestResult(booking, _rounds[offer.RoundId]);
+            }
+            return result;
+        }
+    }
+
+    public object DeclineOffer(string offerId, string nurseId, string? reasonCode)
+    {
+        if (!_offers.TryGetValue(offerId, out var offer))
+        {
+            throw new DispatchException(404, "OFFER_NOT_FOUND", "Offer was not found.");
+        }
+        if (offer.NurseId != nurseId)
+        {
+            throw new DispatchException(409, "OFFER_CLOSED", "Offer belongs to another nurse.");
+        }
+        if (offer.Status != "OPEN")
+        {
+            return new { status = offer.Status };
+        }
+
+        _offers[offerId] = offer with { Status = "DECLINED" };
+        return new { status = "DECLINED", offerId, reasonCode };
+    }
+
+    public Booking[] GetAllBookings() => _bookings.Values.OrderByDescending(booking => booking.CreatedAt).ToArray();
+
+    public Booking GetBooking(string id) =>
+        _bookings.TryGetValue(id, out var booking)
+            ? booking
+            : throw new DispatchException(404, "BOOKING_NOT_FOUND", "Booking was not found.");
+
+    public Booking CancelBooking(string id, string? reason)
+    {
+        var booking = GetBooking(id);
+        lock (_bookingLocks.GetOrAdd(id, _ => new object()))
+        {
+            if (booking.Status is "IN_PROGRESS" or "COMPLETED" or "CANCELLED")
+            {
+                throw new DispatchException(409, "BOOKING_NOT_CANCELLABLE", "Booking cannot be cancelled in its current state.");
+            }
+            booking.Status = "CANCELLED";
+            booking.Version++;
+            booking.CancelledAt = DateTimeOffset.UtcNow;
+            booking.UpdatedAt = booking.CancelledAt.Value;
+            if (_payments.TryGetValue(id, out var payment) && payment.Status == "PENDING")
+            {
+                _payments[id] = payment with { Status = "VOIDED" };
+            }
+            return booking;
+        }
+    }
+
+    public Booking CheckIn(string id, string? pin)
+    {
+        var booking = GetBooking(id);
+        lock (_bookingLocks.GetOrAdd(id, _ => new object()))
+        {
+            if (booking.Status is not ("ASSIGNED" or "EN_ROUTE" or "ARRIVED"))
+            {
+                throw new DispatchException(409, "BOOKING_NOT_READY", "Booking must be assigned before check-in.");
+            }
+            if (string.IsNullOrWhiteSpace(pin) || string.IsNullOrWhiteSpace(booking.VisitPin) || pin != booking.VisitPin)
+            {
+                throw new DispatchException(400, "INVALID_PIN", "A valid four-digit Visit PIN is required.");
+            }
+
+            booking.Status = "IN_PROGRESS";
+            booking.CheckedInAt = DateTimeOffset.UtcNow;
+            booking.UpdatedAt = booking.CheckedInAt.Value;
+            booking.Version++;
+            return booking;
+        }
+    }
+
+    public Booking CheckOut(string id, ClinicalChecklist checklist)
+    {
+        var booking = GetBooking(id);
+        lock (_bookingLocks.GetOrAdd(id, _ => new object()))
+        {
+            if (booking.Status != "IN_PROGRESS")
+            {
+                throw new DispatchException(409, "BOOKING_NOT_IN_PROGRESS", "Booking must be in progress to complete.");
+            }
+            var now = DateTimeOffset.UtcNow;
+            booking.Status = "COMPLETED";
+            booking.CheckedOutAt = now;
+            booking.UpdatedAt = now;
+            booking.ClinicalRecord = checklist;
+            booking.Version++;
+            if (checklist.EscalationRequired)
+            {
+                var incident = new IncidentReport(
+                    Guid.NewGuid().ToString(),
+                    booking.Id,
+                    "CLINICAL_DETERIORATION",
+                    "HIGH",
+                    checklist.AdverseEventsNotes ?? "Clinical escalation requested during visit.",
+                    booking.AssignedNurseId ?? "unknown",
+                    "OPEN",
+                    now);
+                _incidents[incident.Id] = incident;
+            }
+            if (_payments.TryGetValue(id, out var payment))
+            {
+                _payments[id] = payment with { Status = "PENDING" };
+            }
+            return booking;
+        }
+    }
+
+    public PaymentTransaction[] GetPayments() => _payments.Values.ToArray();
+    public IncidentReport[] GetIncidents() => _incidents.Values.ToArray();
+
+    private DispatchRound CreateRound(Booking booking, int sequence, int radiusKm)
+    {
+        var service = Services[booking.ServiceId];
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = now.AddSeconds(45);
+        var roundId = Guid.NewGuid().ToString();
+        var candidates = _nurses.Values.Where(nurse =>
+            nurse.CredentialStatus == "APPROVED" &&
+            nurse.Availability.Mode == "ONLINE_NOW" &&
+            nurse.Skills.Contains(service.RequiredSkill, StringComparer.Ordinal) &&
+            nurse.Availability.AcceptedServiceIds.Contains(booking.ServiceId, StringComparer.Ordinal) &&
+            (nurse.Location is null || DistanceKm(nurse.Location, booking.Location) <= nurse.Availability.MaxTravelKm));
+
+        var offers = candidates.Select(nurse =>
+        {
+            var distance = nurse.Location is null ? 5 : DistanceKm(nurse.Location, booking.Location);
+            var offer = new Offer(
+                Guid.NewGuid().ToString(),
+                booking.Id,
+                roundId,
+                nurse.Id,
+                "OPEN",
+                service.Name,
+                booking.Landmark ?? "Accra Metro",
+                booking.ScheduledStart,
+                booking.DurationMinutes,
+                Math.Max(10, (int)Math.Round(distance * 3.5)),
+                (int)Math.Round(booking.TotalAmountMinor * 0.85),
+                expiresAt,
+                now);
+            _offers[offer.OfferId] = offer;
+            return offer;
+        }).ToArray();
+
+        var round = new DispatchRound(roundId, booking.Id, sequence, radiusKm, offers, "ACTIVE", expiresAt, now);
+        _rounds[roundId] = round;
+        return round;
+    }
+
+    private NurseProfile GetNurse(string id) =>
+        _nurses.TryGetValue(id, out var nurse)
+            ? nurse
+            : throw new DispatchException(404, "NURSE_NOT_FOUND", "Nurse was not found.");
+
+    private static void ValidateCoordinates(Coordinates location)
+    {
+        if (!double.IsFinite(location.Latitude) || !double.IsFinite(location.Longitude) ||
+            location.Latitude is < -90 or > 90 || location.Longitude is < -180 or > 180)
+        {
+            throw new DispatchException(400, "INVALID_LOCATION", "Coordinates are invalid.");
+        }
+    }
+
+    private static double DistanceKm(Coordinates first, Coordinates second)
+    {
+        const double earthRadiusKm = 6371;
+        var lat1 = DegreesToRadians(first.Latitude);
+        var lat2 = DegreesToRadians(second.Latitude);
+        var deltaLat = lat2 - lat1;
+        var deltaLon = DegreesToRadians(second.Longitude - first.Longitude);
+        var a = Math.Pow(Math.Sin(deltaLat / 2), 2) +
+                Math.Cos(lat1) * Math.Cos(lat2) * Math.Pow(Math.Sin(deltaLon / 2), 2);
+        return earthRadiusKm * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
+    }
+
+    private static double DegreesToRadians(double value) => value * Math.PI / 180;
+
+    private void Seed()
+    {
+        AddNurse(
+            "nurse-florence-01", "Florence Mensah", "Registered General Nurse (N&MC)", "NMC-GH-84920",
+            "APPROVED", ["wound_care", "general_nursing", "geriatric_care"], 4.95, "+233244111222",
+            ["home_wound_care", "post_discharge_support", "older_adult_support"],
+            ["accra_metro", "cantonments", "osu"], 15, new Coordinates(5.5801, -0.1712), true);
+        AddNurse(
+            "nurse-kwame-02", "Kwame Asante", "Senior Staff Nurse (N&MC)", "NMC-GH-67219",
+            "APPROVED", ["wound_care", "general_nursing"], 4.88, "+233201333444",
+            ["home_wound_care", "post_discharge_support"],
+            ["accra_metro", "airport_residential", "east_legon"], 12, new Coordinates(5.6037, -0.187), true);
+        AddNurse(
+            "nurse-ama-03", "Ama Boateng", "Community Health Nurse", "NMC-GH-99182",
+            "PENDING_REVIEW", ["geriatric_care"], 5.0, "+233277889900",
+            ["older_adult_support"], ["accra_metro"], 10, null, false);
+    }
+
+    private void AddNurse(
+        string id,
+        string name,
+        string cadre,
+        string credentialNumber,
+        string status,
+        string[] skills,
+        double rating,
+        string phone,
+        string[] serviceIds,
+        string[] zones,
+        double radius,
+        Coordinates? location,
+        bool consent)
+    {
+        var availability = new NurseAvailability(id, location is null ? "OFFLINE" : "ONLINE_NOW", zones, radius, serviceIds, consent, DateTimeOffset.UtcNow);
+        _nurses[id] = new NurseProfile(
+            id, name, cadre, credentialNumber, status, skills, rating, phone,
+            [], availability, location, DateTimeOffset.UtcNow);
+    }
+
+    private sealed record ServiceDefinition(string Name, int BaseAmountMinor, int DurationMinutes, string RequiredSkill);
+}
