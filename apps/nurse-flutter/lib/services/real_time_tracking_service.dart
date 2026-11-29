@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:msgpack_dart/msgpack_dart.dart' as msgpack;
@@ -344,12 +345,14 @@ final class RealTimeTrackingService {
   }
 
   void _handleBookingOffer(List<Object?>? arguments) {
-    if (arguments == null || arguments.length != 1 || arguments.first is! Map) {
+    if (arguments == null || arguments.length != 1 || arguments.first is! String) {
       _publishError('INVALID_BOOKING_OFFER', 'The booking offer from the server was invalid.');
       return;
     }
     try {
-      final offer = Map<String, dynamic>.from(arguments.first as Map);
+      final decoded = jsonDecode(arguments.first as String);
+      if (decoded is! Map<String, dynamic>) throw const FormatException('Offer JSON was invalid.');
+      final offer = decoded;
       if (offer['offerId'] is! String ||
           offer['bookingId'] is! String ||
           offer['nurseId'] is! String ||
@@ -363,9 +366,8 @@ final class RealTimeTrackingService {
   }
 
   void _handleAvailabilityRevoked(List<Object?>? arguments) {
-    if (arguments == null || arguments.length != 1 || arguments.first is! Map) return;
-    final payload = Map<String, dynamic>.from(arguments.first as Map);
-    final reason = payload['reason'];
+    if (arguments == null || arguments.length != 1 || arguments.first is! String) return;
+    final reason = arguments.first;
     if (reason is String && !_availabilityRevocations.isClosed) {
       _availabilityRevocations.add(reason);
     }

@@ -18,6 +18,10 @@ public sealed record ShiftMatch(
     [property: Key(2)] double DistanceMeters,
     [property: Key(3)] string RequiredSpecialty);
 
+[MessagePackObject]
+public sealed record AvailabilityRevocation(
+    [property: Key(0)] string Reason);
+
 public sealed record NearbyNurse(
     string NurseId,
     double Latitude,

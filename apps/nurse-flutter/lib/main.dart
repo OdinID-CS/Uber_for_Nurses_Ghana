@@ -52,6 +52,13 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
   final _observationsController = TextEditingController();
   final _bloodPressureController = TextEditingController();
   final _heartRateController = TextEditingController();
+  final _signupFormKey = GlobalKey<FormState>();
+  final _displayNameController = TextEditingController();
+  final _cadreController = TextEditingController();
+  final _credentialController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _skillsController = TextEditingController();
+  final _clientReviewController = TextEditingController();
 
   Timer? _offerPollTimer;
   Timer? _countdownTimer;
@@ -71,6 +78,8 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
   bool _polling = false;
   bool _sessionLoading = true;
   bool _escalationRequired = false;
+  bool _profileRequired = false;
+  int _clientRatingStars = 5;
   String? _error;
   NurseLocationFrame? _lastLocationUpdate;
 
@@ -114,6 +123,12 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
     _observationsController.dispose();
     _bloodPressureController.dispose();
     _heartRateController.dispose();
+    _displayNameController.dispose();
+    _cadreController.dispose();
+    _credentialController.dispose();
+    _phoneController.dispose();
+    _skillsController.dispose();
+    _clientReviewController.dispose();
     unawaited(_locationSubscription?.cancel());
     unawaited(_trackingErrorSubscription?.cancel());
     unawaited(_locationUpdateSubscription?.cancel());
@@ -126,6 +141,22 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
   Future<void> _loadSession() async {
     try {
       final session = await _sessionProvider.currentSession();
+      if (session?.isNurse == true) {
+        try {
+          await _api.getMyProfile(session!);
+        } on ApiException catch (exception) {
+          if (exception.code != 'NURSE_NOT_FOUND') rethrow;
+          if (mounted) {
+            setState(() {
+              _session = session;
+              _sessionLoading = false;
+              _profileRequired = true;
+              _error = null;
+            });
+          }
+          return;
+        }
+      }
       if (!mounted) return;
       setState(() {
         _session = session;
@@ -148,6 +179,65 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
           _error = 'Could not read the secure sign-in session: $exception';
         });
       }
+    }
+  }
+
+  Future<void> _submitSignup() async {
+    if (!_signupFormKey.currentState!.validate()) return;
+    final session = _session;
+    if (session == null || !session.isNurse) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final skills = _skillsController.text
+          .split(',')
+          .map((skill) => skill.trim())
+          .where((skill) => skill.isNotEmpty)
+          .toSet()
+          .toList(growable: false);
+      await _api.signUp(
+        session: session,
+        displayName: _displayNameController.text.trim(),
+        cadre: _cadreController.text.trim(),
+        credentialNumber: _credentialController.text.trim(),
+        phone: _phoneController.text.trim(),
+        skills: skills,
+      );
+      if (!mounted) return;
+      setState(() {
+        _profileRequired = false;
+        _error = 'Profile submitted. Verification is required before you can go online.';
+      });
+    } on ApiException catch (exception) {
+      if (mounted) setState(() => _error = exception.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _rateCompletedClient() async {
+    final session = _session;
+    final booking = _completedVisit;
+    final bookingId = booking?['id'] as String? ?? booking?['bookingId'] as String?;
+    if (session == null || bookingId == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final rated = await _api.rateClient(
+        session: session,
+        bookingId: bookingId,
+        ratingStars: _clientRatingStars,
+        reviewText: _clientReviewController.text.trim(),
+      );
+      if (mounted) setState(() => _completedVisit = rated);
+    } on ApiException catch (exception) {
+      if (mounted) setState(() => _error = exception.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -519,6 +609,9 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
               style: Theme.of(context).textTheme.headlineSmall,
             ),
             const SizedBox(height: 12),
+            if (_profileRequired)
+              _signupCard()
+            else
             Card(
               child: SwitchListTile(
                 activeColor: const Color(0xFF147A5B),
@@ -559,6 +652,10 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
                 message:
                     'Visit completed: ${_completedVisit!['id'] ?? 'booking updated'}',
               ),
+              if (_completedVisit!['nurseRatingStars'] == null)
+                _rateClientCard()
+              else
+                _MessageCard(message: 'You rated this client ${_completedVisit!['nurseRatingStars']}/5.'),
             ],
             const SizedBox(height: 24),
             const Text(
@@ -570,6 +667,72 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
       ),
     );
   }
+
+  Widget _rateClientCard() => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Rate the client', style: TextStyle(fontWeight: FontWeight.w600)),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (index) => IconButton(
+              onPressed: _busy ? null : () => setState(() => _clientRatingStars = index + 1),
+              icon: Icon(index < _clientRatingStars ? Icons.star : Icons.star_border, color: Colors.amber),
+              tooltip: '${index + 1} stars',
+            )),
+          ),
+          TextField(
+            controller: _clientReviewController,
+            maxLength: 2000,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'Review (optional)'),
+          ),
+          FilledButton(
+            onPressed: _busy ? null : _rateCompletedClient,
+            child: Text(_busy ? 'Submitting…' : 'Submit client rating'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _signupCard() => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Form(
+        key: _signupFormKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Nurse onboarding', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            _signupField(_displayNameController, 'Full name'),
+            _signupField(_cadreController, 'Nursing cadre'),
+            _signupField(_credentialController, 'N&MC credential number'),
+            _signupField(_phoneController, 'Phone number'),
+            _signupField(_skillsController, 'Skills (comma separated, e.g. wound_care)'),
+            FilledButton(
+              onPressed: _busy ? null : _submitSignup,
+              child: Text(_busy ? 'Submitting…' : 'Submit for verification'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _signupField(TextEditingController controller, String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: TextFormField(
+      controller: controller,
+      decoration: InputDecoration(labelText: label),
+      validator: (value) => value == null || value.trim().isEmpty
+          ? 'This field is required.'
+          : null,
+    ),
+  );
 
   Widget _offerCard() {
     final offer = _offer!;

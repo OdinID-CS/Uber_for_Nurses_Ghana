@@ -30,21 +30,34 @@ public sealed class PostgresNurseLocationRepository(NpgsqlDataSource dataSource)
         WHERE profile.is_available
           AND profile.verification_status = 1
           AND @RequiredSpecialty = ANY(nurse.required_specialties)
+          AND nurse.updated_at >= now() - interval '2 minutes'
           AND ST_DWithin(nurse.location, requested_point.point, @RadiusMeters)
         ORDER BY ST_Distance(nurse.location, requested_point.point)
         LIMIT 1
         """;
 
     private const string UpsertLocationSql = """
-        INSERT INTO nurse_locations (nurse_id, location, updated_at)
-        VALUES (
-            @NurseId,
-            ST_SetSRID(ST_MakePoint(@Longitude, @Latitude), 4326)::geography,
-            to_timestamp(@Timestamp / 1000.0)
+        WITH stored_location AS (
+            INSERT INTO nurse_locations (nurse_id, location, required_specialties, is_available, updated_at)
+            VALUES (
+                @NurseId,
+                ST_SetSRID(ST_MakePoint(@Longitude, @Latitude), 4326)::geography,
+                COALESCE((SELECT required_specialties FROM nurse_profiles WHERE nurse_id = @NurseId), ARRAY[]::text[]),
+                COALESCE((SELECT is_available FROM nurse_profiles WHERE nurse_id = @NurseId), false),
+                to_timestamp(@Timestamp / 1000.0)
+            )
+            ON CONFLICT (nurse_id) DO UPDATE
+            SET location = EXCLUDED.location,
+                required_specialties = EXCLUDED.required_specialties,
+                is_available = EXCLUDED.is_available,
+                updated_at = EXCLUDED.updated_at
+            RETURNING nurse_id, location, updated_at
         )
-        ON CONFLICT (nurse_id) DO UPDATE
-        SET location = EXCLUDED.location,
-            updated_at = EXCLUDED.updated_at
+        UPDATE public.nurse_profiles AS profile
+        SET last_known_location = stored_location.location,
+            updated_at = GREATEST(profile.updated_at, stored_location.updated_at)
+        FROM stored_location
+        WHERE profile.nurse_id = stored_location.nurse_id
         """;
 
     public async Task<IReadOnlyList<NearbyNurse>> FindNearbyAsync(

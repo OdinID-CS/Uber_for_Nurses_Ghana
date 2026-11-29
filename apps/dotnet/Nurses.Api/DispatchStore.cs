@@ -98,6 +98,8 @@ public sealed class DispatchStore
                 RecipientDisplayName = request.RecipientDisplayName,
                 RecipientPhone = request.RecipientPhone,
                 TotalAmountMinor = quote.TotalAmountMinor,
+                RatingToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+                    .TrimEnd('=').Replace('+', '-').Replace('/', '_'),
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -130,13 +132,68 @@ public sealed class DispatchStore
 
     public NurseProfile[] GetNurses() => _nurses.Values.ToArray();
 
+    public NurseProfile GetNurseProfile(string nurseId) => GetNurse(nurseId);
+
+    public void RestoreNurseProfile(Nurses.Api.Persistence.NurseProfile persisted)
+    {
+        _nurses.TryGetValue(persisted.NurseId, out var current);
+        var skills = persisted.RequiredSpecialties.Length == 0
+            ? current?.Skills ?? []
+            : persisted.RequiredSpecialties;
+        var acceptedServices = Services
+            .Where(service => skills.Contains(service.Value.RequiredSkill, StringComparer.Ordinal))
+            .Select(service => service.Key)
+            .ToArray();
+        var mode = persisted.IsAvailable && persisted.VerificationStatus == Nurses.Api.Persistence.VerificationStatus.Approved
+            ? "ONLINE_NOW"
+            : "OFFLINE";
+        var now = persisted.UpdatedAt == default ? DateTimeOffset.UtcNow : persisted.UpdatedAt;
+        var availability = new NurseAvailability(
+            persisted.NurseId,
+            mode,
+            current?.Availability.ServiceZoneIds ?? [],
+            current?.Availability.MaxTravelKm ?? 15,
+            acceptedServices,
+            persisted.IsAvailable,
+            now);
+        var status = persisted.VerificationStatus switch
+        {
+            Nurses.Api.Persistence.VerificationStatus.Approved => "APPROVED",
+            Nurses.Api.Persistence.VerificationStatus.Rejected => "REJECTED",
+            _ => "PENDING_REVIEW"
+        };
+        _nurses[persisted.NurseId] = new NurseProfile(
+            persisted.NurseId,
+            string.IsNullOrWhiteSpace(persisted.DisplayName) ? current?.DisplayName ?? "Nurse" : persisted.DisplayName,
+            string.IsNullOrWhiteSpace(persisted.Cadre) ? current?.Cadre ?? "Nurse" : persisted.Cadre,
+            string.IsNullOrWhiteSpace(persisted.CredentialNumber) ? current?.CredentialNumber ?? "" : persisted.CredentialNumber,
+            status,
+            skills,
+            persisted.AverageRating > 0 ? persisted.AverageRating : current?.Rating ?? 0,
+            string.IsNullOrWhiteSpace(persisted.Phone) ? current?.Phone ?? "" : persisted.Phone,
+            current?.DocumentUrls ?? [],
+            availability,
+            current?.Location,
+            now,
+            current?.ReviewedBy,
+            current?.RejectionReason);
+        _nurseRatingCounts[persisted.NurseId] = persisted.RatingCount;
+    }
+
     public bool IsNurseApproved(string nurseId) => GetNurse(nurseId).CredentialStatus == "APPROVED";
+
+    public string[] GetNurseSkills(string nurseId) => GetNurse(nurseId).Skills;
+
+    public (double Average, long Count) GetNurseRatingState(string nurseId) =>
+        (GetNurse(nurseId).Rating, _nurseRatingCounts.GetValueOrDefault(nurseId));
 
     public NurseProfile RegisterNurse(string nurseId, NurseSignupRequest request)
     {
         if (string.IsNullOrWhiteSpace(nurseId) || string.IsNullOrWhiteSpace(request.DisplayName) ||
             string.IsNullOrWhiteSpace(request.Cadre) || string.IsNullOrWhiteSpace(request.CredentialNumber) ||
-            string.IsNullOrWhiteSpace(request.Phone) || request.Skills.Length == 0 ||
+            string.IsNullOrWhiteSpace(request.Phone) || request.Skills is null || request.Skills.Length == 0 ||
+            nurseId.Length > 160 || request.DisplayName.Length > 200 || request.Cadre.Length > 200 ||
+            request.CredentialNumber.Length > 160 || request.Phone.Length > 40 ||
             request.Skills.Any(string.IsNullOrWhiteSpace))
         {
             throw new DispatchException(400, "INVALID_NURSE_PROFILE", "Name, cadre, credential number, phone, and at least one skill are required.");
@@ -218,11 +275,20 @@ public sealed class DispatchStore
         return availability;
     }
 
-    public Booking CompleteJobAndRate(string id, string raterId, int ratingStars, string? reviewText)
+    public Booking CompleteJobAndRate(
+        string id,
+        string ratingToken,
+        string raterId,
+        int ratingStars,
+        string? reviewText)
     {
         if (ratingStars is < 1 or > 5)
         {
             throw new DispatchException(400, "INVALID_RATING", "Rating must be from 1 to 5 stars.");
+        }
+        if (reviewText?.Length > 2000)
+        {
+            throw new DispatchException(400, "REVIEW_TOO_LONG", "Review text must be 2,000 characters or fewer.");
         }
 
         var booking = GetBooking(id);
@@ -240,6 +306,13 @@ public sealed class DispatchStore
             {
                 throw new DispatchException(409, "BOOKING_ALREADY_RATED", "This visit has already been rated.");
             }
+            var providedToken = System.Text.Encoding.UTF8.GetBytes(ratingToken ?? string.Empty);
+            var expectedToken = System.Text.Encoding.UTF8.GetBytes(booking.RatingToken);
+            if (providedToken.Length != expectedToken.Length ||
+                !CryptographicOperations.FixedTimeEquals(providedToken, expectedToken))
+            {
+                throw new DispatchException(403, "INVALID_RATING_TOKEN", "The rating token is invalid for this booking.");
+            }
 
             lock (_nurseRatingLocks.GetOrAdd(booking.AssignedNurseId, _ => new object()))
             {
@@ -252,6 +325,7 @@ public sealed class DispatchStore
                 booking.RatingStars = ratingStars;
                 booking.ReviewText = string.IsNullOrWhiteSpace(reviewText) ? null : reviewText.Trim();
                 booking.RatedBy = raterId;
+                booking.RatingToken = string.Empty;
                 booking.UpdatedAt = DateTimeOffset.UtcNow;
                 booking.Version++;
                 return booking;
@@ -280,9 +354,18 @@ public sealed class DispatchStore
             var current = _rounds.Values
                 .Where(round => round.BookingId == bookingId && round.Status == "ACTIVE")
                 .OrderByDescending(round => round.Sequence)
-                .FirstOrDefault()
-                ?? throw new DispatchException(409, "DISPATCH_CLOSED", "This booking is no longer accepting offers.");
-            if (current.Offers.Length != 0) return current;
+                .FirstOrDefault();
+            if (current is null || current.ExpiresAt <= DateTimeOffset.UtcNow)
+            {
+                var sequence = _rounds.Values.Where(round => round.BookingId == bookingId)
+                    .Select(round => round.Sequence).DefaultIfEmpty(0).Max() + 1;
+                current = CreateRound(booking, sequence, 15, createOffer: false);
+            }
+            if (current.Offers.Any(offer => offer.Status == "OPEN" && offer.NurseId == nurseId)) return current;
+            foreach (var existingOffer in current.Offers.Where(offer => offer.Status == "OPEN"))
+            {
+                _offers[existingOffer.OfferId] = existingOffer with { Status = "CLOSED" };
+            }
 
             var nurse = GetNurse(nurseId);
             var service = Services[booking.ServiceId];
@@ -420,6 +503,58 @@ public sealed class DispatchStore
 
     public Booking[] GetAllBookings() => _bookings.Values.OrderByDescending(booking => booking.CreatedAt).ToArray();
 
+    public Booking RateClient(string bookingId, string nurseId, int ratingStars, string? reviewText)
+    {
+        if (ratingStars is < 1 or > 5 || reviewText?.Length > 2000)
+        {
+            throw new DispatchException(400, "INVALID_CLIENT_RATING", "Rating must be 1 to 5 stars and review text must be 2,000 characters or fewer.");
+        }
+        var booking = GetBooking(bookingId);
+        lock (_bookingLocks.GetOrAdd(bookingId, _ => new object()))
+        {
+            if (booking.Status != "COMPLETED")
+            {
+                throw new DispatchException(409, "BOOKING_NOT_COMPLETED", "Only a completed visit can be rated.");
+            }
+            if (booking.AssignedNurseId != nurseId)
+            {
+                throw new DispatchException(403, "NURSE_NOT_ASSIGNED", "Only the assigned nurse can rate this client.");
+            }
+            if (booking.NurseRatingStars.HasValue)
+            {
+                throw new DispatchException(409, "CLIENT_ALREADY_RATED", "This client has already been rated for the visit.");
+            }
+            booking.NurseRatingStars = ratingStars;
+            booking.NurseReviewText = string.IsNullOrWhiteSpace(reviewText) ? null : reviewText.Trim();
+            booking.UpdatedAt = DateTimeOffset.UtcNow;
+            booking.Version++;
+            return booking;
+        }
+    }
+
+    public Booking[] GetUnmatchedBookings() => _bookings.Values
+        .Where(booking => booking.Status == "SEARCHING" &&
+            !_rounds.Values.Where(round => round.BookingId == booking.Id)
+                .SelectMany(round => round.Offers)
+                .Any(offer => offer.Status == "OPEN"))
+        .ToArray();
+
+    public void CloseOpenOffer(string bookingId)
+    {
+        var current = _rounds.Values
+            .Where(round => round.BookingId == bookingId && round.Status == "ACTIVE")
+            .OrderByDescending(round => round.Sequence)
+            .FirstOrDefault();
+        if (current is null) return;
+        var closedOffers = current.Offers.Select(offer =>
+        {
+            var closed = offer.Status == "OPEN" ? offer with { Status = "CLOSED" } : offer;
+            _offers[closed.OfferId] = closed;
+            return closed;
+        }).ToArray();
+        _rounds[current.Id] = current with { Offers = closedOffers };
+    }
+
     public Booking GetBooking(string id) =>
         _bookings.TryGetValue(id, out var booking)
             ? booking
@@ -548,9 +683,14 @@ public sealed class DispatchStore
                         .SelectMany(round => round.Offers)
                         .Select(candidate => candidate.NurseId)
                         .ToHashSet(StringComparer.Ordinal);
-                    var nextRound = CreateRound(booking, currentRound.Sequence + 1, currentRound.RadiusKm, triedNurses);
+                    var nextRound = CreateRound(
+                        booking,
+                        currentRound.Sequence + 1,
+                        currentRound.RadiusKm,
+                        triedNurses,
+                        createOffer: true);
                     var nextOffer = nextRound.Offers.SingleOrDefault();
-                    transitions.Add(new ExpiredOfferTransition(booking.Id, nurse.Id, nextOffer));
+                    transitions.Add(new ExpiredOfferTransition(booking.Id, nurse.Id, offer.OfferId, nextOffer));
                 }
 
                 _rounds[currentRound.Id] = currentRound with { Status = "EXPIRED" };
@@ -570,14 +710,14 @@ public sealed class DispatchStore
         var now = DateTimeOffset.UtcNow;
         var expiresAt = now.AddSeconds(30);
         var roundId = Guid.NewGuid().ToString();
-        var candidates = createOffer ? _nurses.Values.Where(nurse =>
+        IEnumerable<NurseProfile> candidates = createOffer ? _nurses.Values.Where(nurse =>
             nurse.CredentialStatus == "APPROVED" &&
             nurse.Availability.Mode == "ONLINE_NOW" &&
             nurse.Location is not null &&
             (excludedNurseIds is null || !excludedNurseIds.Contains(nurse.Id)) &&
             nurse.Skills.Contains(service.RequiredSkill, StringComparer.Ordinal) &&
             nurse.Availability.AcceptedServiceIds.Contains(booking.ServiceId, StringComparer.Ordinal) &&
-            DistanceKm(nurse.Location!, booking.Location) <= Math.Min(radiusKm, nurse.Availability.MaxTravelKm)) : [];
+            DistanceKm(nurse.Location!, booking.Location) <= Math.Min(radiusKm, nurse.Availability.MaxTravelKm)) : Enumerable.Empty<NurseProfile>();
 
         var offers = candidates.OrderBy(nurse => DistanceKm(nurse.Location!, booking.Location)).Take(1).Select(nurse =>
         {

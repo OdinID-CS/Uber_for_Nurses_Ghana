@@ -87,6 +87,16 @@ final class ApiClient {
     {'reason': 'CANCELLED_BY_CLIENT'},
   );
 
+  Future<Map<String, dynamic>> completeJobAndRate({
+    required String bookingId,
+    required int ratingStars,
+    required String reviewText,
+    required String ratingToken,
+  }) => _post(
+    '/v1/bookings/${Uri.encodeComponent(bookingId)}/complete-and-rate',
+    {'ratingStars': ratingStars, 'reviewText': reviewText, 'ratingToken': ratingToken},
+  );
+
   Future<Map<String, dynamic>> _get(String path) async {
     final response = await _client
         .get(_baseUri.resolve(path))

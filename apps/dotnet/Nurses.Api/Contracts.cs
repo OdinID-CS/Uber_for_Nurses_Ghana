@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using MessagePack;
+
 namespace Nurses.Api;
 
 public sealed record Coordinates(double Latitude, double Longitude);
@@ -33,7 +36,8 @@ public sealed record CareRequest(
     string RecipientDisplayName,
     string? RecipientPhone);
 
-public sealed record CompleteJobAndRateRequest(int RatingStars, string? ReviewText);
+public sealed record CompleteJobAndRateRequest(int RatingStars, string? ReviewText, string RatingToken);
+public sealed record RateClientRequest(int RatingStars, string? ReviewText);
 
 public sealed record AvailabilityUpdate(
     string Mode,
@@ -47,7 +51,7 @@ public sealed record NurseSignupRequest(
     string Cadre,
     string CredentialNumber,
     string Phone,
-    string[] Skills);
+    string[]? Skills);
 
 public sealed record DeclineRequest(string? ReasonCode);
 public sealed record CancelRequest(string? Reason);
@@ -87,20 +91,21 @@ public sealed record NurseProfile(
     string? ReviewedBy = null,
     string? RejectionReason = null);
 
+[MessagePackObject]
 public sealed record Offer(
-    string OfferId,
-    string BookingId,
-    string RoundId,
-    string NurseId,
-    string Status,
-    string ServiceLabel,
-    string GeneralArea,
-    DateTimeOffset ScheduledStart,
-    int DurationMinutes,
-    int EstimatedTravelMinutes,
-    int NurseEarningMinor,
-    DateTimeOffset ExpiresAt,
-    DateTimeOffset CreatedAt);
+    [property: Key(0)] string OfferId,
+    [property: Key(1)] string BookingId,
+    [property: Key(2)] string RoundId,
+    [property: Key(3)] string NurseId,
+    [property: Key(4)] string Status,
+    [property: Key(5)] string ServiceLabel,
+    [property: Key(6)] string GeneralArea,
+    [property: Key(7)] DateTimeOffset ScheduledStart,
+    [property: Key(8)] int DurationMinutes,
+    [property: Key(9)] int EstimatedTravelMinutes,
+    [property: Key(10)] int NurseEarningMinor,
+    [property: Key(11)] DateTimeOffset ExpiresAt,
+    [property: Key(12)] DateTimeOffset CreatedAt);
 
 public sealed class Booking
 {
@@ -133,12 +138,16 @@ public sealed class Booking
     public int? RatingStars { get; set; }
     public string? ReviewText { get; set; }
     public string? RatedBy { get; set; }
+    public int? NurseRatingStars { get; set; }
+    public string? NurseReviewText { get; set; }
+    [JsonIgnore]
+    public string RatingToken { get; set; } = string.Empty;
 }
 
 public sealed record NurseSummary(string NurseId, string DisplayName, string Cadre, double Rating, string Phone);
 public sealed record DispatchRound(string Id, string BookingId, int Sequence, int RadiusKm, Offer[] Offers, string Status, DateTimeOffset ExpiresAt, DateTimeOffset CreatedAt);
 public sealed record CareRequestResult(Booking Booking, DispatchRound Round);
-public sealed record ExpiredOfferTransition(string BookingId, string ExpiredNurseId, Offer? NextOffer);
+public sealed record ExpiredOfferTransition(string BookingId, string ExpiredNurseId, string ExpiredOfferId, Offer? NextOffer);
 public sealed record PaymentTransaction(string Id, string BookingId, string Provider, string ProviderReference, int AmountMinor, string Status, int NursePayoutMinor, int PlatformFeeMinor, string? CustomerMomoNumber, DateTimeOffset CreatedAt, DateTimeOffset? CapturedAt = null);
 public sealed record IncidentReport(string Id, string BookingId, string Category, string Severity, string Description, string ReportedBy, string Status, DateTimeOffset CreatedAt);
 
