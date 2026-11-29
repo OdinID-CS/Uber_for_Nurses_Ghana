@@ -58,6 +58,8 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
   StreamSubscription<Position>? _locationSubscription;
   StreamSubscription<TrackingServiceError>? _trackingErrorSubscription;
   StreamSubscription<NurseLocationFrame>? _locationUpdateSubscription;
+  StreamSubscription<Map<String, dynamic>>? _bookingOfferSubscription;
+  StreamSubscription<String>? _availabilityRevocationSubscription;
   late final AuthSessionProvider _sessionProvider;
   late final RealTimeTrackingService _tracking;
   AuthSession? _session;
@@ -92,6 +94,14 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
     _locationUpdateSubscription = _tracking.updates.listen((event) {
       if (mounted) setState(() => _lastLocationUpdate = event);
     });
+    _bookingOfferSubscription = _tracking.bookingOffers.listen((offer) {
+      if (!mounted || !_online) return;
+      setState(() => _offer = offer);
+      _startCountdown();
+    });
+    _availabilityRevocationSubscription = _tracking.availabilityRevocations.listen((reason) {
+      if (reason == 'OFFER_TIMEOUT') unawaited(_handleAvailabilityRevoked());
+    });
     unawaited(_loadSession());
   }
 
@@ -107,6 +117,8 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
     unawaited(_locationSubscription?.cancel());
     unawaited(_trackingErrorSubscription?.cancel());
     unawaited(_locationUpdateSubscription?.cancel());
+    unawaited(_bookingOfferSubscription?.cancel());
+    unawaited(_availabilityRevocationSubscription?.cancel());
     unawaited(_tracking.dispose());
     super.dispose();
   }
@@ -276,6 +288,19 @@ class _NurseShiftPageState extends State<NurseShiftPage> {
   Future<void> _stopLocationStreaming() async {
     await _locationSubscription?.cancel();
     _locationSubscription = null;
+  }
+
+  Future<void> _handleAvailabilityRevoked() async {
+    _offerPollTimer?.cancel();
+    _countdownTimer?.cancel();
+    await _stopLocationStreaming();
+    await _tracking.disconnect();
+    if (!mounted) return;
+    setState(() {
+      _online = false;
+      _offer = null;
+      _error = 'You were set offline after an offer timed out.';
+    });
   }
 
   void _startOfferPolling() {

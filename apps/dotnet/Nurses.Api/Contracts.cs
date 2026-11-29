@@ -42,6 +42,13 @@ public sealed record AvailabilityUpdate(
     string[] AcceptedServiceIds,
     bool LocationConsent);
 
+public sealed record NurseSignupRequest(
+    string DisplayName,
+    string Cadre,
+    string CredentialNumber,
+    string Phone,
+    string[] Skills);
+
 public sealed record DeclineRequest(string? ReasonCode);
 public sealed record CancelRequest(string? Reason);
 public sealed record CheckInRequest(string? Pin);
@@ -131,6 +138,7 @@ public sealed class Booking
 public sealed record NurseSummary(string NurseId, string DisplayName, string Cadre, double Rating, string Phone);
 public sealed record DispatchRound(string Id, string BookingId, int Sequence, int RadiusKm, Offer[] Offers, string Status, DateTimeOffset ExpiresAt, DateTimeOffset CreatedAt);
 public sealed record CareRequestResult(Booking Booking, DispatchRound Round);
+public sealed record ExpiredOfferTransition(string BookingId, string ExpiredNurseId, Offer? NextOffer);
 public sealed record PaymentTransaction(string Id, string BookingId, string Provider, string ProviderReference, int AmountMinor, string Status, int NursePayoutMinor, int PlatformFeeMinor, string? CustomerMomoNumber, DateTimeOffset CreatedAt, DateTimeOffset? CapturedAt = null);
 public sealed record IncidentReport(string Id, string BookingId, string Category, string Severity, string Description, string ReportedBy, string Status, DateTimeOffset CreatedAt);
 

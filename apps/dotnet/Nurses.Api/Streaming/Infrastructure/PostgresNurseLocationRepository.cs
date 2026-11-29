@@ -25,11 +25,14 @@ public sealed class PostgresNurseLocationRepository(NpgsqlDataSource dataSource)
                ST_X(nurse.location::geometry) AS Longitude,
                ST_Distance(nurse.location, requested_point.point) AS DistanceMeters
         FROM nurse_locations AS nurse
+        INNER JOIN nurse_profiles AS profile ON profile.nurse_id = nurse.nurse_id
         CROSS JOIN requested_point
-        WHERE nurse.is_available
+        WHERE profile.is_available
+          AND profile.verification_status = 1
           AND @RequiredSpecialty = ANY(nurse.required_specialties)
           AND ST_DWithin(nurse.location, requested_point.point, @RadiusMeters)
         ORDER BY ST_Distance(nurse.location, requested_point.point)
+        LIMIT 1
         """;
 
     private const string UpsertLocationSql = """

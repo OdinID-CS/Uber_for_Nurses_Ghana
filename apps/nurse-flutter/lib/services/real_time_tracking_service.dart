@@ -124,6 +124,10 @@ final class RealTimeTrackingService {
       StreamController<NurseLocationFrame>.broadcast();
   final StreamController<TrackingServiceError> _errors =
       StreamController<TrackingServiceError>.broadcast();
+  final StreamController<Map<String, dynamic>> _bookingOffers =
+      StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<String> _availabilityRevocations =
+      StreamController<String>.broadcast();
 
   HubConnection? _connection;
   Future<void>? _connecting;
@@ -136,6 +140,8 @@ final class RealTimeTrackingService {
 
   Stream<NurseLocationFrame> get updates => _updates.stream;
   Stream<TrackingServiceError> get errors => _errors.stream;
+  Stream<Map<String, dynamic>> get bookingOffers => _bookingOffers.stream;
+  Stream<String> get availabilityRevocations => _availabilityRevocations.stream;
 
   Future<void> connect() async {
     if (_connection?.state == HubConnectionState.Connected) return;
@@ -191,6 +197,8 @@ final class RealTimeTrackingService {
         .build();
 
     connection.on('ReceiveLocationUpdate', _handleLocationUpdate);
+    connection.on('BookingOffer', _handleBookingOffer);
+    connection.on('AvailabilityRevoked', _handleAvailabilityRevoked);
     connection.onreconnecting(({error}) {
       _publishError(
         'TRACKING_RECONNECTING',
@@ -335,6 +343,34 @@ final class RealTimeTrackingService {
     }
   }
 
+  void _handleBookingOffer(List<Object?>? arguments) {
+    if (arguments == null || arguments.length != 1 || arguments.first is! Map) {
+      _publishError('INVALID_BOOKING_OFFER', 'The booking offer from the server was invalid.');
+      return;
+    }
+    try {
+      final offer = Map<String, dynamic>.from(arguments.first as Map);
+      if (offer['offerId'] is! String ||
+          offer['bookingId'] is! String ||
+          offer['nurseId'] is! String ||
+          offer['expiresAt'] is! String) {
+        throw const FormatException('Required offer fields were missing.');
+      }
+      if (!_bookingOffers.isClosed) _bookingOffers.add(offer);
+    } catch (_) {
+      _publishError('INVALID_BOOKING_OFFER', 'The booking offer from the server was invalid.');
+    }
+  }
+
+  void _handleAvailabilityRevoked(List<Object?>? arguments) {
+    if (arguments == null || arguments.length != 1 || arguments.first is! Map) return;
+    final payload = Map<String, dynamic>.from(arguments.first as Map);
+    final reason = payload['reason'];
+    if (reason is String && !_availabilityRevocations.isClosed) {
+      _availabilityRevocations.add(reason);
+    }
+  }
+
   void _startHeartbeat() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 45), (_) async {
@@ -378,5 +414,7 @@ final class RealTimeTrackingService {
     _disposed = true;
     await _updates.close();
     await _errors.close();
+    await _bookingOffers.close();
+    await _availabilityRevocations.close();
   }
 }

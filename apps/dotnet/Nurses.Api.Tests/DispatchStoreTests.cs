@@ -39,17 +39,34 @@ public sealed class DispatchStoreTests
     }
 
     [Fact]
-    public void OnlyOneNurseCanAcceptAnOfferRound()
+    public void DispatchRoundOffersOnlyToTheClosestNurse()
     {
-        var (store, booking, offer) = CreateAssignedBooking();
-        var losingOffer = Assert.Single(store.GetNurseOffers("nurse-kwame-02"));
+        var store = new DispatchStore();
+        var quote = store.CreateQuote(NewQuoteRequest());
+        var created = store.CreateCareRequest(NewCareRequest(quote.QuoteId), null);
 
-        var secondAcceptance = Assert.Throws<DispatchException>(() =>
-            store.AcceptOffer(losingOffer.OfferId, "nurse-kwame-02", null));
+        var offer = Assert.Single(created.Round.Offers);
 
-        Assert.Equal("OFFER_CLOSED", secondAcceptance.Code);
-        Assert.Equal("nurse-florence-01", store.GetBooking(booking.Id).AssignedNurseId);
-        Assert.Equal("nurse-florence-01", store.GetBooking(booking.Id).AssignedNurseId);
+        Assert.Equal("nurse-florence-01", offer.NurseId);
+        Assert.Empty(store.GetNurseOffers("nurse-kwame-02"));
+    }
+
+    [Fact]
+    public void ExpiredOfferAdvancesToTheNextClosestNurse()
+    {
+        var store = new DispatchStore();
+        var quote = store.CreateQuote(NewQuoteRequest());
+        var created = store.CreateCareRequest(NewCareRequest(quote.QuoteId), null);
+        var firstOffer = Assert.Single(created.Round.Offers);
+
+        var transition = Assert.Single(store.AdvanceExpiredOffers(DateTimeOffset.UtcNow.AddSeconds(31)));
+
+        Assert.Equal(created.Booking.Id, transition.BookingId);
+        Assert.Equal(firstOffer.NurseId, transition.ExpiredNurseId);
+        Assert.Equal("EXPIRED", Assert.Single(store.GetNurseOffers(firstOffer.NurseId)).Status);
+        Assert.NotNull(transition.NextOffer);
+        Assert.NotEqual(firstOffer.NurseId, transition.NextOffer!.NurseId);
+        Assert.Equal("OPEN", Assert.Single(store.GetNurseOffers(transition.NextOffer.NurseId)).Status);
     }
 
     [Fact]

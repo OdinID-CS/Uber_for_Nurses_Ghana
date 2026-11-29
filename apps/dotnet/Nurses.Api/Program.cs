@@ -11,6 +11,7 @@ using Nurses.Api.Streaming.Validation;
 using System.Security.Claims;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.SignalR;
 using Nurses.Api.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -44,6 +45,7 @@ builder.Services.AddSingleton<INurseLocationRepository, PostgresNurseLocationRep
 builder.Services.AddSingleton<ShiftMatchProcessor>();
 builder.Services.AddHostedService<NurseLocationPersistenceWorker>();
 builder.Services.AddHostedService<ShiftDispatchWorker>();
+builder.Services.AddHostedService<BookingDispatchWorker>();
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -145,9 +147,27 @@ app.MapGet("/v1/health", () => Results.Ok(new
 app.MapPost("/v1/care-requests/quote", (QuoteRequest request, DispatchStore store) =>
     Results.Ok(store.CreateQuote(request)));
 
-app.MapPost("/v1/care-requests", (CareRequest request, HttpRequest httpRequest, DispatchStore store) =>
+app.MapPost("/v1/care-requests", async (
+    CareRequest request,
+    HttpRequest httpRequest,
+    DispatchStore store,
+    IHubContext<TrackingHub> hubContext,
+    IDistributedCache cache,
+    CancellationToken cancellationToken) =>
 {
     var created = store.CreateCareRequest(request, httpRequest.Headers["idempotency-key"].ToString());
+    var firstOffer = created.Round.Offers.SingleOrDefault();
+    if (firstOffer is not null)
+    {
+        await cache.SetStringAsync(
+            $"booking-offer-lock:{created.Booking.Id}",
+            firstOffer.OfferId,
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30) },
+            cancellationToken);
+        await hubContext.Clients
+            .Group(TrackingHub.NurseGroup(firstOffer.NurseId))
+            .SendAsync("BookingOffer", firstOffer, cancellationToken);
+    }
     return Results.Created($"/v1/bookings/{created.Booking.Id}", new
     {
         bookingId = created.Booking.Id,
@@ -162,15 +182,51 @@ app.MapGet("/v1/nurses/me/offers", (ClaimsPrincipal user, DispatchStore store) =
     Results.Ok(store.GetNurseOffers(GetAuthenticatedSubject(user))))
     .RequireAuthorization("Nurse");
 
-app.MapPut("/v1/nurses/me/availability", (
+app.MapPost("/v1/nurses/me/signup", async (
+    ClaimsPrincipal user,
+    NurseSignupRequest request,
+    DispatchStore store,
+    NurseProfileDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var nurseId = GetAuthenticatedSubject(user);
+    var profile = store.RegisterNurse(nurseId, request);
+    database.NurseProfiles.Add(new Nurses.Api.Persistence.NurseProfile
+    {
+        NurseId = nurseId,
+        VerificationStatus = Nurses.Api.Persistence.VerificationStatus.Pending,
+        IsAvailable = false,
+        UpdatedAt = DateTimeOffset.UtcNow
+    });
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Created($"/v1/nurses/me", new { profile.Id, verificationStatus = "Pending", isAvailable = false });
+}).RequireAuthorization("Nurse");
+
+app.MapPut("/v1/nurses/me/availability", async (
     ClaimsPrincipal user,
     AvailabilityUpdate update,
     DispatchStore store,
     IDistributedCache cache,
+    NurseProfileDbContext database,
     CancellationToken cancellationToken) =>
 {
     var nurseId = GetAuthenticatedSubject(user);
     var availability = store.UpdateAvailability(nurseId, update);
+    var profile = await database.NurseProfiles.FindAsync([nurseId], cancellationToken);
+    if (profile is null)
+    {
+        profile = new Nurses.Api.Persistence.NurseProfile
+        {
+            NurseId = nurseId,
+            VerificationStatus = store.IsNurseApproved(nurseId)
+                ? Nurses.Api.Persistence.VerificationStatus.Approved
+                : Nurses.Api.Persistence.VerificationStatus.Pending
+        };
+        database.NurseProfiles.Add(profile);
+    }
+    profile.IsAvailable = update.Mode == "ONLINE_NOW";
+    profile.UpdatedAt = DateTimeOffset.UtcNow;
+    await database.SaveChangesAsync(cancellationToken);
     var key = $"nurse-active-session:{nurseId}";
     if (update.Mode == "ONLINE_NOW")
     {
@@ -196,15 +252,21 @@ app.MapPut("/v1/nurses/me/availability", (
 })
     .RequireAuthorization("Nurse");
 
-app.MapPost("/v1/offers/{offerId}/accept", (
+app.MapPost("/v1/offers/{offerId}/accept", async (
     string offerId,
     ClaimsPrincipal user,
     HttpRequest httpRequest,
-    DispatchStore store) =>
-    Results.Ok(store.AcceptOffer(
+    DispatchStore store,
+    IDistributedCache cache) =>
+{
+    var offer = store.GetOffer(offerId);
+    var result = store.AcceptOffer(
         offerId,
         GetAuthenticatedSubject(user),
-        httpRequest.Headers["idempotency-key"].ToString())))
+        httpRequest.Headers["idempotency-key"].ToString());
+    await cache.RemoveAsync($"booking-offer-lock:{offer.BookingId}");
+    return Results.Ok(result);
+})
     .RequireAuthorization("Nurse");
 
 app.MapPost("/v1/offers/{offerId}/decline", (
@@ -246,14 +308,45 @@ app.MapPost("/v1/bookings/{id}/complete-and-rate", (
     .RequireAuthorization();
 
 app.MapGet("/v1/admin/nurses/pending", (DispatchStore store) => Results.Ok(store.GetPendingNurses()));
-app.MapPost("/v1/admin/nurses/{id}/approve", (
+app.MapPost("/v1/admin/nurses/{id}/approve", async (
     string id,
     ReviewRequest request,
-    DispatchStore store) => Results.Ok(store.ApproveNurse(id, request.Reviewer)));
-app.MapPost("/v1/admin/nurses/{id}/reject", (
+    DispatchStore store,
+    NurseProfileDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var approved = store.ApproveNurse(id, request.Reviewer);
+    var profile = await database.NurseProfiles.FindAsync([id], cancellationToken);
+    if (profile is null)
+    {
+        profile = new Nurses.Api.Persistence.NurseProfile { NurseId = id };
+        database.NurseProfiles.Add(profile);
+    }
+    profile.VerificationStatus = Nurses.Api.Persistence.VerificationStatus.Approved;
+    profile.UpdatedAt = DateTimeOffset.UtcNow;
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Ok(approved);
+});
+app.MapPost("/v1/admin/nurses/{id}/reject", async (
     string id,
     RejectRequest request,
-    DispatchStore store) => Results.Ok(store.RejectNurse(id, request.Reviewer, request.Reason)));
+    DispatchStore store,
+    NurseProfileDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var rejected = store.RejectNurse(id, request.Reviewer, request.Reason);
+    var profile = await database.NurseProfiles.FindAsync([id], cancellationToken);
+    if (profile is null)
+    {
+        profile = new Nurses.Api.Persistence.NurseProfile { NurseId = id };
+        database.NurseProfiles.Add(profile);
+    }
+    profile.VerificationStatus = Nurses.Api.Persistence.VerificationStatus.Rejected;
+    profile.IsAvailable = false;
+    profile.UpdatedAt = DateTimeOffset.UtcNow;
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Ok(rejected);
+});
 app.MapGet("/v1/admin/payments", (DispatchStore store) => Results.Ok(store.GetPayments()));
 app.MapGet("/v1/admin/incidents", (DispatchStore store) => Results.Ok(store.GetIncidents()));
 
