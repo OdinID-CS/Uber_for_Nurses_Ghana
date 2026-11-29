@@ -152,10 +152,22 @@ app.MapPost("/v1/care-requests", async (
     HttpRequest httpRequest,
     DispatchStore store,
     IHubContext<TrackingHub> hubContext,
+    NurseProfileDbContext database,
     IDistributedCache cache,
     CancellationToken cancellationToken) =>
 {
     var created = store.CreateCareRequest(request, httpRequest.Headers["idempotency-key"].ToString());
+    var bookingKey = Guid.Parse(created.Booking.Id);
+    if (await database.Bookings.FindAsync([bookingKey], cancellationToken) is null)
+    {
+        database.Bookings.Add(new BookingRecord
+        {
+            BookingId = bookingKey,
+            Status = BookingStatus.Dispatched,
+            CreatedAt = created.Booking.CreatedAt
+        });
+        await database.SaveChangesAsync(cancellationToken);
+    }
     var firstOffer = created.Round.Offers.SingleOrDefault();
     if (firstOffer is not null)
     {
@@ -257,6 +269,7 @@ app.MapPost("/v1/offers/{offerId}/accept", async (
     ClaimsPrincipal user,
     HttpRequest httpRequest,
     DispatchStore store,
+    NurseProfileDbContext database,
     IDistributedCache cache) =>
 {
     var offer = store.GetOffer(offerId);
@@ -264,6 +277,12 @@ app.MapPost("/v1/offers/{offerId}/accept", async (
         offerId,
         GetAuthenticatedSubject(user),
         httpRequest.Headers["idempotency-key"].ToString());
+    var booking = await database.Bookings.FindAsync([Guid.Parse(offer.BookingId)]);
+    if (booking is not null)
+    {
+        booking.NurseId = offer.NurseId;
+        await database.SaveChangesAsync();
+    }
     await cache.RemoveAsync($"booking-offer-lock:{offer.BookingId}");
     return Results.Ok(result);
 })
@@ -283,28 +302,81 @@ app.MapPost("/v1/bookings/{id}/cancel", (
     string id,
     CancelRequest request,
     DispatchStore store) => Results.Ok(store.CancelBooking(id, request.Reason)));
-app.MapPost("/v1/bookings/{id}/check-in", (
+app.MapPost("/v1/bookings/{id}/check-in", async (
     string id,
     ClaimsPrincipal user,
     CheckInRequest request,
-    DispatchStore store) => Results.Ok(store.CheckIn(id, GetAuthenticatedSubject(user), request.Pin)))
+    DispatchStore store,
+    NurseProfileDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var booking = store.CheckIn(id, GetAuthenticatedSubject(user), request.Pin);
+    var record = await database.Bookings.FindAsync([Guid.Parse(id)], cancellationToken);
+    if (record is not null)
+    {
+        record.Status = BookingStatus.CheckedIn;
+        await database.SaveChangesAsync(cancellationToken);
+    }
+    return Results.Ok(booking);
+})
     .RequireAuthorization("Nurse");
-app.MapPost("/v1/bookings/{id}/check-out", (
+app.MapPost("/v1/bookings/{id}/check-out", async (
     string id,
     ClaimsPrincipal user,
     ClinicalChecklist request,
-    DispatchStore store) => Results.Ok(store.CheckOut(id, GetAuthenticatedSubject(user), request)))
+    DispatchStore store,
+    NurseProfileDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var booking = store.CheckOut(id, GetAuthenticatedSubject(user), request);
+    var record = await database.Bookings.FindAsync([Guid.Parse(id)], cancellationToken);
+    if (record is not null)
+    {
+        record.Status = BookingStatus.Completed;
+        record.CompletedAt = booking.CheckedOutAt;
+        await database.SaveChangesAsync(cancellationToken);
+    }
+    return Results.Ok(booking);
+})
     .RequireAuthorization("Nurse");
 
-app.MapPost("/v1/bookings/{id}/complete-and-rate", (
+app.MapPost("/v1/bookings/{id}/complete-and-rate", async (
     string id,
     ClaimsPrincipal user,
     CompleteJobAndRateRequest request,
-    DispatchStore store) => Results.Ok(store.CompleteJobAndRate(
+    DispatchStore store,
+    NurseProfileDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var result = store.CompleteJobAndRate(
         id,
         GetAuthenticatedSubject(user),
         request.RatingStars,
-        request.ReviewText)))
+        request.ReviewText);
+    await using var transaction = await database.Database.BeginTransactionAsync(cancellationToken);
+    var updated = await database.Database.ExecuteSqlInterpolatedAsync($"""
+        WITH rated_booking AS (
+            UPDATE bookings
+            SET rating_stars = {request.RatingStars}, review_text = {request.ReviewText}
+            WHERE booking_id = {Guid.Parse(id)} AND status = 3 AND rating_stars IS NULL
+            RETURNING nurse_id
+        )
+        INSERT INTO nurse_profiles (nurse_id, verification_status, is_available, average_rating, rating_count, updated_at)
+        SELECT nurse_id, 1, false, {request.RatingStars}, 1, now()
+        FROM rated_booking
+        ON CONFLICT (nurse_id) DO UPDATE
+        SET average_rating = ((nurse_profiles.average_rating * nurse_profiles.rating_count) + EXCLUDED.average_rating)
+                             / (nurse_profiles.rating_count + 1),
+            rating_count = nurse_profiles.rating_count + 1,
+            updated_at = now()
+        """, cancellationToken);
+    if (updated != 1)
+    {
+        throw new DispatchException(409, "BOOKING_ALREADY_RATED", "The completed booking could not be rated again.");
+    }
+    await transaction.CommitAsync(cancellationToken);
+    return Results.Ok(result);
+})
     .RequireAuthorization();
 
 app.MapGet("/v1/admin/nurses/pending", (DispatchStore store) => Results.Ok(store.GetPendingNurses()));
