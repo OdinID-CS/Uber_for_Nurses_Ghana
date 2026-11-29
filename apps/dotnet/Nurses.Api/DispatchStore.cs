@@ -21,6 +21,7 @@ public sealed class DispatchStore
     private readonly ConcurrentDictionary<string, PaymentTransaction> _payments = new();
     private readonly ConcurrentDictionary<string, IncidentReport> _incidents = new();
     private readonly ConcurrentDictionary<string, object> _bookingLocks = new();
+    private readonly ConcurrentDictionary<string, int> _nurseRatingCounts = new();
     private readonly ConcurrentDictionary<string, CareRequestResult> _idempotency = new();
     private readonly object _requestGate = new();
 
@@ -170,6 +171,10 @@ public sealed class DispatchStore
         }
 
         var nurse = GetNurse(nurseId);
+        if (update.Mode == "ONLINE_NOW" && nurse.CredentialStatus != "APPROVED")
+        {
+            throw new DispatchException(403, "VERIFICATION_REQUIRED", "Verification Required: your nurse profile must be approved before you can go online.");
+        }
         var availability = new NurseAvailability(
             nurse.Id,
             update.Mode,
@@ -180,6 +185,44 @@ public sealed class DispatchStore
             DateTimeOffset.UtcNow);
         _nurses[nurseId] = nurse with { Availability = availability };
         return availability;
+    }
+
+    public Booking CompleteJobAndRate(string id, string raterId, int ratingStars, string? reviewText)
+    {
+        if (ratingStars is < 1 or > 5)
+        {
+            throw new DispatchException(400, "INVALID_RATING", "Rating must be from 1 to 5 stars.");
+        }
+
+        var booking = GetBooking(id);
+        lock (_bookingLocks.GetOrAdd(id, _ => new object()))
+        {
+            if (booking.Status != "COMPLETED")
+            {
+                throw new DispatchException(409, "BOOKING_NOT_COMPLETED", "Only a completed visit can be rated.");
+            }
+            if (booking.AssignedNurseId is null)
+            {
+                throw new DispatchException(409, "NURSE_NOT_ASSIGNED", "This booking has no assigned nurse.");
+            }
+            if (booking.RatingStars.HasValue)
+            {
+                throw new DispatchException(409, "BOOKING_ALREADY_RATED", "This visit has already been rated.");
+            }
+
+            var nurse = GetNurse(booking.AssignedNurseId);
+            var previousCount = _nurseRatingCounts.GetOrAdd(nurse.Id, 1);
+            var nextCount = previousCount + 1;
+            var nextAverage = ((nurse.Rating * previousCount) + ratingStars) / nextCount;
+            _nurseRatingCounts[nurse.Id] = nextCount;
+            _nurses[nurse.Id] = nurse with { Rating = Math.Round(nextAverage, 2, MidpointRounding.AwayFromZero) };
+            booking.RatingStars = ratingStars;
+            booking.ReviewText = string.IsNullOrWhiteSpace(reviewText) ? null : reviewText.Trim();
+            booking.RatedBy = raterId;
+            booking.UpdatedAt = DateTimeOffset.UtcNow;
+            booking.Version++;
+            return booking;
+        }
     }
 
     public Offer[] GetNurseOffers(string nurseId) =>
@@ -324,11 +367,15 @@ public sealed class DispatchStore
         }
     }
 
-    public Booking CheckIn(string id, string? pin)
+    public Booking CheckIn(string id, string nurseId, string? pin)
     {
         var booking = GetBooking(id);
         lock (_bookingLocks.GetOrAdd(id, _ => new object()))
         {
+            if (!string.Equals(booking.AssignedNurseId, nurseId, StringComparison.Ordinal))
+            {
+                throw new DispatchException(403, "NURSE_NOT_ASSIGNED", "This booking is assigned to another nurse.");
+            }
             if (booking.Status is not ("ASSIGNED" or "EN_ROUTE" or "ARRIVED"))
             {
                 throw new DispatchException(409, "BOOKING_NOT_READY", "Booking must be assigned before check-in.");
@@ -346,11 +393,15 @@ public sealed class DispatchStore
         }
     }
 
-    public Booking CheckOut(string id, ClinicalChecklist checklist)
+    public Booking CheckOut(string id, string nurseId, ClinicalChecklist checklist)
     {
         var booking = GetBooking(id);
         lock (_bookingLocks.GetOrAdd(id, _ => new object()))
         {
+            if (!string.Equals(booking.AssignedNurseId, nurseId, StringComparison.Ordinal))
+            {
+                throw new DispatchException(403, "NURSE_NOT_ASSIGNED", "This booking is assigned to another nurse.");
+            }
             if (booking.Status != "IN_PROGRESS")
             {
                 throw new DispatchException(409, "BOOKING_NOT_IN_PROGRESS", "Booking must be in progress to complete.");
@@ -485,6 +536,7 @@ public sealed class DispatchStore
         Coordinates? location,
         bool consent)
     {
+        _nurseRatingCounts[id] = 1;
         var availability = new NurseAvailability(id, location is null ? "OFFLINE" : "ONLINE_NOW", zones, radius, serviceIds, consent, DateTimeOffset.UtcNow);
         _nurses[id] = new NurseProfile(
             id, name, cadre, credentialNumber, status, skills, rating, phone,

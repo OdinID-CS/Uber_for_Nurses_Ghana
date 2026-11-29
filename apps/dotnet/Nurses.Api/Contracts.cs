@@ -33,6 +33,8 @@ public sealed record CareRequest(
     string RecipientDisplayName,
     string? RecipientPhone);
 
+public sealed record CompleteJobAndRateRequest(int RatingStars, string? ReviewText);
+
 public sealed record AvailabilityUpdate(
     string Mode,
     string[] ServiceZoneIds,
@@ -121,6 +123,9 @@ public sealed class Booking
     public DateTimeOffset? CheckedOutAt { get; set; }
     public DateTimeOffset? CancelledAt { get; set; }
     public ClinicalChecklist? ClinicalRecord { get; set; }
+    public int? RatingStars { get; set; }
+    public string? ReviewText { get; set; }
+    public string? RatedBy { get; set; }
 }
 
 public sealed record NurseSummary(string NurseId, string DisplayName, string Cadre, double Rating, string Phone);

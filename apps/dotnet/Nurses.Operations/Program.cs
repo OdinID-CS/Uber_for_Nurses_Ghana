@@ -1,6 +1,10 @@
 using Nurses.Operations.Components;
 
 var builder = WebApplication.CreateBuilder(args);
+if (!builder.Environment.IsDevelopment())
+{
+    throw new InvalidOperationException("The migration operations console is development-only until authentication is configured.");
+}
 
 // Add services to the container.
 builder.Services.AddRazorComponents()

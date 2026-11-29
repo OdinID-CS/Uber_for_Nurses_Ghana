@@ -9,14 +9,33 @@ public sealed class DispatchStoreTests
     {
         var (store, booking, offer) = CreateAssignedBooking();
 
-        var missingPin = Assert.Throws<DispatchException>(() => store.CheckIn(booking.Id, null));
+        var missingPin = Assert.Throws<DispatchException>(() =>
+            store.CheckIn(booking.Id, "nurse-florence-01", null));
         Assert.Equal(400, missingPin.StatusCode);
 
-        var wrongPin = Assert.Throws<DispatchException>(() => store.CheckIn(booking.Id, "0000"));
+        var wrongPin = Assert.Throws<DispatchException>(() =>
+            store.CheckIn(booking.Id, "nurse-florence-01", "0000"));
         Assert.Equal("INVALID_PIN", wrongPin.Code);
 
-        var checkedIn = store.CheckIn(booking.Id, booking.VisitPin);
+        var checkedIn = store.CheckIn(booking.Id, "nurse-florence-01", booking.VisitPin);
         Assert.Equal("IN_PROGRESS", checkedIn.Status);
+    }
+
+    [Fact]
+    public void OnlyTheAssignedNurseCanCheckInOrCompleteAVisit()
+    {
+        var (store, booking, _) = CreateAssignedBooking();
+
+        var checkIn = Assert.Throws<DispatchException>(() =>
+            store.CheckIn(booking.Id, "nurse-kwame-02", booking.VisitPin));
+        Assert.Equal("NURSE_NOT_ASSIGNED", checkIn.Code);
+
+        var checkOut = Assert.Throws<DispatchException>(() =>
+            store.CheckOut(
+                booking.Id,
+                "nurse-kwame-02",
+                new ClinicalChecklist("Care completed", "Stable", false)));
+        Assert.Equal("NURSE_NOT_ASSIGNED", checkOut.Code);
     }
 
     [Fact]
