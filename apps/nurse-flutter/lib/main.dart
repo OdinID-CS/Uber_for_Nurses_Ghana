@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nadzora_splash/nadzora_splash.dart';
 
 import 'services/auth_session.dart';
 import 'services/api_client.dart';
@@ -21,6 +22,7 @@ class NurseApp extends StatelessWidget {
     const green = Color(0xFF147A5B);
     return MaterialApp(
       title: 'Nurse Partner Ghana',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: green),
         scaffoldBackgroundColor: const Color(0xFFF6F8F7),
@@ -31,7 +33,9 @@ class NurseApp extends StatelessWidget {
           fillColor: Colors.white,
         ),
       ),
-      home: NurseShiftPage(sessionProvider: sessionProvider),
+      home: NadzoraSplashScreen(
+        nextScreen: NurseShiftPage(sessionProvider: sessionProvider),
+      ),
     );
   }
 }

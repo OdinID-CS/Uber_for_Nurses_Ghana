@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using Nurses.Api.Streaming.Infrastructure;
-using Nurses.Api;
 using StackExchange.Redis;
 
 namespace Guaver.Core.Controllers.V1;
@@ -20,7 +19,6 @@ public sealed class NurseAvailabilityController(
     INurseRepository nurseRepository,
     INurseAvailabilityCache availabilityCache,
     IConnectionMultiplexer redis,
-    DispatchStore dispatchStore,
     ILogger<NurseAvailabilityController> logger) : ControllerBase
 {
     private static readonly TimeSpan TrackingHashTtl = TimeSpan.FromHours(12);
@@ -109,15 +107,6 @@ public sealed class NurseAvailabilityController(
             var updatedProfile = updateResult.Profile
                 ?? throw new InvalidOperationException(
                     "The nurse repository did not return the updated profile.");
-
-            dispatchStore.UpdateAvailability(
-                nurseId,
-                new AvailabilityUpdate(
-                    updatedProfile.IsAvailable ? "ONLINE_NOW" : "OFFLINE",
-                    ["accra_metro", "cantonments"],
-                    15,
-                    ["home_wound_care", "post_discharge_support", "older_adult_support"],
-                    updatedProfile.IsAvailable));
 
             await SynchronizeRedisAsync(updatedProfile, cancellationToken);
             if (updatedProfile.IsAvailable)

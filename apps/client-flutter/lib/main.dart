@@ -2,7 +2,11 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nadzora_splash/nadzora_splash.dart';
 
+import 'screens/onboarding/nadzora_role.dart';
+import 'screens/onboarding/nadzora_role_selection_screen.dart';
+import 'screens/onboarding/nadzora_sign_up_screen.dart';
 import 'services/api_client.dart';
 
 void main() {
@@ -17,6 +21,7 @@ class ClientApp extends StatelessWidget {
     const green = Color(0xFF147A5B);
     return MaterialApp(
       title: 'Nurse Home Care Ghana',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: green),
         scaffoldBackgroundColor: const Color(0xFFF6F8F7),
@@ -27,7 +32,16 @@ class ClientApp extends StatelessWidget {
           fillColor: Colors.white,
         ),
       ),
-      home: const BookingPage(),
+      home: NadzoraSplashScreen(
+        nextScreen: NadzoraRoleSelectionScreen(
+          continueDestination: (role) => switch (role) {
+            NadzoraRole.patient => const BookingPage(),
+            NadzoraRole.healthcareProfessional => const NadzoraSignUpScreen(
+              role: NadzoraRole.healthcareProfessional,
+            ),
+          },
+        ),
+      ),
     );
   }
 }
@@ -246,8 +260,7 @@ class _BookingPageState extends State<BookingPage> {
   }
 
   Future<void> _cancelBooking() async {
-    final bookingId =
-        _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
+    final bookingId = _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
     if (bookingId == null) return;
 
     setState(() {
@@ -270,7 +283,8 @@ class _BookingPageState extends State<BookingPage> {
   }
 
   Future<void> _submitRating() async {
-    final bookingId = _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
+    final bookingId =
+        _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
     final ratingToken = _booking?['ratingToken'] as String?;
     if (bookingId == null || ratingToken == null || _ratingBusy) return;
     setState(() {

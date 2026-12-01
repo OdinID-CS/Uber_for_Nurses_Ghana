@@ -48,6 +48,21 @@ ALTER TABLE public.nurse_profiles
     ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE public.nurse_profiles
     ADD COLUMN IF NOT EXISTS full_name varchar(200);
+ALTER TABLE public.nurse_profiles
+    ADD COLUMN IF NOT EXISTS cadre varchar(200) NOT NULL DEFAULT '';
+ALTER TABLE public.nurse_profiles
+    ADD COLUMN IF NOT EXISTS credential_number varchar(160) NOT NULL DEFAULT '';
+ALTER TABLE public.nurse_profiles
+    ADD COLUMN IF NOT EXISTS phone varchar(40) NOT NULL DEFAULT '';
+
+UPDATE public.nurse_profiles
+SET full_name = ''
+WHERE full_name IS NULL;
+
+ALTER TABLE public.nurse_profiles
+    ALTER COLUMN full_name SET DEFAULT '';
+ALTER TABLE public.nurse_profiles
+    ALTER COLUMN full_name SET NOT NULL;
 
 DO $$
 DECLARE
@@ -82,8 +97,17 @@ ALTER TABLE public.nurse_profiles
     ADD COLUMN IF NOT EXISTS last_known_location geography(Point, 4326);
 
 UPDATE public.nurse_profiles
-SET status = 'Pending'
-WHERE status IS NULL;
+SET status = CASE verification_status
+    WHEN 1 THEN 'Approved'::public.verification_status
+    WHEN 2 THEN 'Rejected'::public.verification_status
+    ELSE 'Pending'::public.verification_status
+END
+WHERE status IS NULL
+   OR verification_status IS DISTINCT FROM CASE status
+       WHEN 'Approved' THEN 1
+       WHEN 'Rejected' THEN 2
+       ELSE 0
+   END;
 
 ALTER TABLE public.nurse_profiles
     ALTER COLUMN status SET DEFAULT 'Pending';

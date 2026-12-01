@@ -24,7 +24,6 @@ public sealed class NurseProfile
     public string Cadre { get; set; } = string.Empty;
     public string CredentialNumber { get; set; } = string.Empty;
     public string Phone { get; set; } = string.Empty;
-    public string? FullName { get; set; }
     public VerificationStatus VerificationStatus { get; set; } = VerificationStatus.Pending;
     public bool IsAvailable { get; set; }
     public string[] RequiredSpecialties { get; set; } = [];
@@ -62,7 +61,6 @@ public sealed class NurseProfileDbContext(DbContextOptions<NurseProfileDbContext
         nurse.Property(profile => profile.Cadre).HasColumnName("cadre").HasMaxLength(200);
         nurse.Property(profile => profile.CredentialNumber).HasColumnName("credential_number").HasMaxLength(160);
         nurse.Property(profile => profile.Phone).HasColumnName("phone").HasMaxLength(40);
-        nurse.Property(profile => profile.FullName).HasColumnName("full_name").HasMaxLength(200);
         nurse.Property(profile => profile.VerificationStatus).HasColumnName("verification_status").HasConversion<int>();
         nurse.Property(profile => profile.IsAvailable).HasColumnName("is_available");
         nurse.Property(profile => profile.RequiredSpecialties).HasColumnName("required_specialties").HasColumnType("text[]");

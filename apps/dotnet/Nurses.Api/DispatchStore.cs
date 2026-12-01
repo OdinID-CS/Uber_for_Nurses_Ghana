@@ -22,7 +22,7 @@ public sealed class DispatchStore
     private readonly ConcurrentDictionary<string, IncidentReport> _incidents = new();
     private readonly ConcurrentDictionary<string, object> _bookingLocks = new();
     private readonly ConcurrentDictionary<string, object> _nurseRatingLocks = new();
-    private readonly ConcurrentDictionary<string, int> _nurseRatingCounts = new();
+    private readonly ConcurrentDictionary<string, long> _nurseRatingCounts = new();
     private readonly ConcurrentDictionary<string, CareRequestResult> _idempotency = new();
     private readonly object _requestGate = new();
 

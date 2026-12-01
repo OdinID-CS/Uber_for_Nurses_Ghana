@@ -51,6 +51,7 @@ public sealed class PostgresNurseLocationRepository(NpgsqlDataSource dataSource)
                 required_specialties = EXCLUDED.required_specialties,
                 is_available = EXCLUDED.is_available,
                 updated_at = EXCLUDED.updated_at
+            WHERE EXCLUDED.updated_at > nurse_locations.updated_at
             RETURNING nurse_id, location, updated_at
         )
         UPDATE public.nurse_profiles AS profile

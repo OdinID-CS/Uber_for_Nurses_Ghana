@@ -266,7 +266,6 @@ app.MapPost("/v1/nurses/me/signup", async (
         Cadre = profile.Cadre,
         CredentialNumber = profile.CredentialNumber,
         Phone = profile.Phone,
-        FullName = profile.DisplayName,
         VerificationStatus = Nurses.Api.Persistence.VerificationStatus.Pending,
         IsAvailable = false,
         RequiredSpecialties = profile.Skills,
