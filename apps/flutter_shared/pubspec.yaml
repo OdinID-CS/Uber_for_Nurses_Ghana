@@ -1,0 +1,16 @@
+name: nadzora_splash
+description: Shared animated Nadzora Care splash screen for Flutter apps.
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

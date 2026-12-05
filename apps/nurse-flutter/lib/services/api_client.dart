@@ -11,9 +11,11 @@ const apiBaseUrl = String.fromEnvironment(
 );
 
 final class ApiException implements Exception {
-  const ApiException(this.message);
+  const ApiException(this.message, {this.code, this.statusCode});
 
   final String message;
+  final String? code;
+  final int? statusCode;
 
   @override
   String toString() => message;
@@ -27,18 +29,41 @@ final class ApiClient {
   final http.Client _client;
   final Uri _baseUri;
 
-  Future<void> setAvailability(AuthSession session, bool online) async {
-    await _put('/v1/nurses/me/availability', session, {
-      'mode': online ? 'ONLINE_NOW' : 'OFFLINE',
-      'serviceZoneIds': ['accra_metro', 'cantonments'],
-      'maxTravelKm': 15,
-      'acceptedServiceIds': [
-        'home_wound_care',
-        'post_discharge_support',
-        'older_adult_support',
-      ],
-      'locationConsent': online,
+  Future<Map<String, dynamic>> getMyProfile(AuthSession session) async {
+    final response = await _client
+        .get(
+          _baseUri.resolve('/v1/nurses/me/profile'),
+          headers: _sessionHeaders(session),
+        )
+        .timeout(const Duration(seconds: 15));
+    final decoded = _decode(response);
+    if (decoded is Map<String, dynamic>) return decoded;
+    throw const ApiException('The server returned an unexpected nurse profile.');
+  }
+
+  Future<void> signUp({
+    required AuthSession session,
+    required String displayName,
+    required String cadre,
+    required String credentialNumber,
+    required String phone,
+    required List<String> skills,
+  }) async {
+    await _post('/v1/nurses/me/signup', session, {
+      'displayName': displayName,
+      'cadre': cadre,
+      'credentialNumber': credentialNumber,
+      'phone': phone,
+      'skills': skills,
     });
+  }
+
+  Future<void> setAvailability(AuthSession session, bool online) async {
+    await _post(
+      '/api/v1/nurses/${Uri.encodeComponent(session.subject)}/availability',
+      session,
+      {'isAvailable': online},
+    );
   }
 
   Future<List<Map<String, dynamic>>> getOffers(AuthSession session) async {
@@ -114,23 +139,16 @@ final class ApiClient {
     );
   }
 
-  Future<void> _put(
-    String path,
-    AuthSession session,
-    Map<String, Object?> body,
-  ) async {
-    final response = await _client
-        .put(
-          _baseUri.resolve(path),
-          headers: {
-            'Content-Type': 'application/json',
-            ..._sessionHeaders(session),
-          },
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 15));
-    _decode(response);
-  }
+  Future<Map<String, dynamic>> rateClient({
+    required AuthSession session,
+    required String bookingId,
+    required int ratingStars,
+    required String reviewText,
+  }) => _post(
+    '/v1/bookings/${Uri.encodeComponent(bookingId)}/rate-client',
+    session,
+    {'ratingStars': ratingStars, 'reviewText': reviewText},
+  );
 
   Future<Map<String, dynamic>> _post(
     String path,
@@ -166,7 +184,12 @@ final class ApiClient {
       final message = decoded is Map<String, dynamic>
           ? (decoded['message'] ?? decoded['error'])?.toString()
           : null;
-      throw ApiException(message ?? 'Request failed (${response.statusCode}).');
+      final code = decoded is Map<String, dynamic> ? decoded['error']?.toString() : null;
+      throw ApiException(
+        message ?? 'Request failed (${response.statusCode}).',
+        code: code,
+        statusCode: response.statusCode,
+      );
     }
     return decoded;
   }

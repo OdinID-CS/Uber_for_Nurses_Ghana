@@ -52,7 +52,7 @@ public sealed class DispatchStoreTests
     }
 
     [Fact]
-    public void ExpiredOfferAdvancesToTheNextClosestNurse()
+    public void ExpiredOfferCreatesTransitionForBackgroundRematching()
     {
         var store = new DispatchStore();
         var quote = store.CreateQuote(NewQuoteRequest());
@@ -63,6 +63,7 @@ public sealed class DispatchStoreTests
 
         Assert.Equal(created.Booking.Id, transition.BookingId);
         Assert.Equal(firstOffer.NurseId, transition.ExpiredNurseId);
+        Assert.Equal(firstOffer.OfferId, transition.ExpiredOfferId);
         Assert.Equal("EXPIRED", Assert.Single(store.GetNurseOffers(firstOffer.NurseId)).Status);
         Assert.NotNull(transition.NextOffer);
         Assert.NotEqual(firstOffer.NurseId, transition.NextOffer!.NurseId);

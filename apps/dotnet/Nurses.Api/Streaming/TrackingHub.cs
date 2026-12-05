@@ -13,7 +13,8 @@ public sealed class TrackingHub(
     NurseLocationUpdateValidator locationValidator,
     INurseLocationCache locationCache,
     INurseLocationPersistenceQueue persistenceQueue,
-    IActiveConnectionRegistry connectionRegistry) : Hub
+    IActiveConnectionRegistry connectionRegistry,
+    INurseAvailabilityCache availabilityCache) : Hub
 {
     public override async Task OnConnectedAsync()
     {
@@ -55,8 +56,14 @@ public sealed class TrackingHub(
         }
     }
 
-    public Task Heartbeat() =>
-        connectionRegistry.RefreshAsync(Context.ConnectionId, Context.ConnectionAborted);
+    public async Task Heartbeat()
+    {
+        await connectionRegistry.RefreshAsync(Context.ConnectionId, Context.ConnectionAborted);
+        if (IsNurse())
+        {
+            await availabilityCache.RefreshAsync(GetSubject(), Context.ConnectionAborted);
+        }
+    }
 
     public async Task UpdateLocation(byte[] payload)
     {

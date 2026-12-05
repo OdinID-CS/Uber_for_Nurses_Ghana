@@ -8,6 +8,8 @@ void main() {
     'shows the nurse shift screen and requires an authenticated session',
     (tester) async {
       await tester.pumpWidget(NurseApp(sessionProvider: _NoSessionProvider()));
+      expect(find.text('Nadzora Care'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
       expect(find.text('Nurse Partner Ghana'), findsOneWidget);

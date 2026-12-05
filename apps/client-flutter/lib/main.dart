@@ -2,7 +2,11 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nadzora_splash/nadzora_splash.dart';
 
+import 'screens/onboarding/nadzora_role.dart';
+import 'screens/onboarding/nadzora_role_selection_screen.dart';
+import 'screens/onboarding/nadzora_sign_up_screen.dart';
 import 'services/api_client.dart';
 
 void main() {
@@ -17,6 +21,7 @@ class ClientApp extends StatelessWidget {
     const green = Color(0xFF147A5B);
     return MaterialApp(
       title: 'Nurse Home Care Ghana',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: green),
         scaffoldBackgroundColor: const Color(0xFFF6F8F7),
@@ -27,7 +32,16 @@ class ClientApp extends StatelessWidget {
           fillColor: Colors.white,
         ),
       ),
-      home: const BookingPage(),
+      home: NadzoraSplashScreen(
+        nextScreen: NadzoraRoleSelectionScreen(
+          continueDestination: (role) => switch (role) {
+            NadzoraRole.patient => const BookingPage(),
+            NadzoraRole.healthcareProfessional => const NadzoraSignUpScreen(
+              role: NadzoraRole.healthcareProfessional,
+            ),
+          },
+        ),
+      ),
     );
   }
 }
@@ -89,12 +103,15 @@ class _BookingPageState extends State<BookingPage> {
   final _careController = TextEditingController();
   final _latitudeController = TextEditingController();
   final _longitudeController = TextEditingController();
+  final _reviewController = TextEditingController();
 
   _Service _selectedService = _services.first;
   Map<String, dynamic>? _booking;
   Timer? _pollTimer;
   bool _busy = false;
   bool _gettingLocation = false;
+  bool _ratingBusy = false;
+  int _ratingStars = 5;
   String? _error;
 
   @override
@@ -107,6 +124,7 @@ class _BookingPageState extends State<BookingPage> {
     _careController.dispose();
     _latitudeController.dispose();
     _longitudeController.dispose();
+    _reviewController.dispose();
     super.dispose();
   }
 
@@ -141,7 +159,10 @@ class _BookingPageState extends State<BookingPage> {
         longitude: longitude,
       );
       if (!mounted) return;
-      setState(() => _booking = {'bookingId': created['bookingId']});
+      setState(() => _booking = {
+        'bookingId': created['bookingId'],
+        'ratingToken': created['ratingToken'],
+      });
       _startPolling();
     } on ApiException catch (exception) {
       if (mounted) setState(() => _error = exception.message);
@@ -222,7 +243,11 @@ class _BookingPageState extends State<BookingPage> {
     try {
       final updated = await _api.getBooking(bookingId);
       if (!mounted) return;
-      setState(() => _booking = updated);
+      setState(() => _booking = {
+        ...updated,
+        if (_booking?['ratingToken'] is String)
+          'ratingToken': _booking!['ratingToken'],
+      });
       final status = updated['status'] as String? ?? '';
       if (status != 'SEARCHING') _pollTimer?.cancel();
     } on ApiException catch (exception) {
@@ -235,8 +260,7 @@ class _BookingPageState extends State<BookingPage> {
   }
 
   Future<void> _cancelBooking() async {
-    final bookingId =
-        _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
+    final bookingId = _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
     if (bookingId == null) return;
 
     setState(() {
@@ -255,6 +279,30 @@ class _BookingPageState extends State<BookingPage> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submitRating() async {
+    final bookingId =
+        _booking?['id'] as String? ?? _booking?['bookingId'] as String?;
+    final ratingToken = _booking?['ratingToken'] as String?;
+    if (bookingId == null || ratingToken == null || _ratingBusy) return;
+    setState(() {
+      _ratingBusy = true;
+      _error = null;
+    });
+    try {
+      final updated = await _api.completeJobAndRate(
+        bookingId: bookingId,
+        ratingStars: _ratingStars,
+        reviewText: _reviewController.text.trim(),
+        ratingToken: ratingToken,
+      );
+      if (mounted) setState(() => _booking = updated);
+    } on ApiException catch (exception) {
+      if (mounted) setState(() => _error = exception.message);
+    } finally {
+      if (mounted) setState(() => _ratingBusy = false);
     }
   }
 
@@ -300,6 +348,13 @@ class _BookingPageState extends State<BookingPage> {
             ] else ...[
               const SizedBox(height: 20),
               _BookingStatusCard(booking: booking),
+              if (booking['status'] == 'COMPLETED' && booking['ratingStars'] == null)
+                _buildRatingCard(),
+              if (booking['ratingStars'] != null)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text('Thanks for rating this visit ${booking['ratingStars']}/5.'),
+                ),
               if (booking['status'] == 'SEARCHING')
                 OutlinedButton(
                   onPressed: _busy ? null : _cancelBooking,
@@ -470,6 +525,36 @@ class _BookingPageState extends State<BookingPage> {
       ),
     );
   }
+
+  Widget _buildRatingCard() => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Rate your nurse', style: TextStyle(fontWeight: FontWeight.w600)),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (index) => IconButton(
+              onPressed: _ratingBusy ? null : () => setState(() => _ratingStars = index + 1),
+              icon: Icon(index < _ratingStars ? Icons.star : Icons.star_border, color: Colors.amber),
+              tooltip: '${index + 1} stars',
+            )),
+          ),
+          TextField(
+            controller: _reviewController,
+            maxLength: 2000,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'Review (optional)'),
+          ),
+          FilledButton(
+            onPressed: _ratingBusy ? null : _submitRating,
+            child: Text(_ratingBusy ? 'Submitting…' : 'Submit rating'),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Widget _field(
     TextEditingController controller,
