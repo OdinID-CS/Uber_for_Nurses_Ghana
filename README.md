@@ -1,146 +1,306 @@
 # Uber for Nurses Ghana
 
-Local development workspace for a home-care booking marketplace. See [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) for product scope and architecture, and [dispatch API contracts](docs/api/dispatch-contracts.md) for initial API behavior.
+A two-sided mobile marketplace for booking vetted nurses for scheduled, non-emergency home care in Ghana.
 
-## Planned apps
+Families can discover services and request care, nurses can manage availability and respond to nearby booking offers, and operations staff can monitor dispatch, review credentials, and manage the marketplace.
 
-- `apps/client-mobile`: family booking app (Expo / React Native)
-- `apps/nurse-mobile`: nurse availability and dispatch app (Expo / React Native)
-- `apps/api`: NestJS API and realtime gateway
-- `apps/ops-web`: internal operations console
-- `apps/worker`: background jobs and notifications
+## Project Status
+
+This repository contains an MVP implementation under active development.
+
+The primary implementation is the **ASP.NET Core + Flutter + PostgreSQL/PostGIS** stack:
+
+- .NET 10 backend and worker
+- Flutter applications for clients and nurses
+- Blazor operations dashboard
+- PostgreSQL/PostGIS and Redis
+- SignalR for real-time communication
+- MessagePack-encoded nurse location updates
+
+A separate TypeScript implementation is retained for API parity and reference.
+
+## Features
+
+### Family / Client
+
+- Request a home-care booking
+- Receive transparent care quotes
+- Track booking status
+- See assigned nurse information
+- Verify nurse arrival with a 4-digit visit PIN
+- Mobile-first Android and Flutter Web experience
+
+### Nurse
+
+- Manage professional availability
+- Send location presence updates
+- Receive nearby booking offers
+- Accept or decline offers
+- Complete nurse check-in and check-out workflows
+- Navigate scheduled or active visits
+
+### Operations
+
+- Review nurse credentials
+- Monitor live dispatch
+- View active bookings and offers
+- Manage operational and financial workflows
+- Inspect service and marketplace state
+
+## Architecture
+
+```text
+Client Flutter app ──┐
+                    ├── ASP.NET Core API ── PostgreSQL/PostGIS
+Nurse Flutter app ──┤         │
+                    │         ├── Redis
+Blazor operations ──┘         └── SignalR / WebSocket updates
+                                      │
+                                      └── .NET worker
+```
+
+The system separates the family, nurse, operations, API, and worker responsibilities while sharing the same PostgreSQL-backed booking model.
+
+## Repository Structure
+
+```text
+apps/
+├── dotnet/
+│   ├── Nurses.Api          # ASP.NET Core API and SignalR tracking hub
+│   ├── Nurses.Operations   # Blazor operations dashboard
+│   ├── Nurses.Worker       # Background worker
+│   ├── Nurses.Api.Tests    # Backend tests
+│   └── UberForNurses.sln
+├── client-flutter/         # Family/client mobile application
+├── nurse-flutter/          # Nurse partner mobile application
+├── flutter_shared/         # Shared Flutter code
+├── api/                    # TypeScript/NestJS parity implementation
+├── client-mobile/          # Expo family application
+├── nurse-mobile/           # Expo nurse application
+├── ops-web/                # Next.js operations console
+└── worker/                 # TypeScript background worker
+
+packages/
+└── contracts/              # Shared TypeScript contracts
+
+docs/
+├── api/                    # API and dispatch contracts
+└── ...                     # Product and system documentation
+
+docker-compose.yml          # PostgreSQL/PostGIS, Redis, and API containers
+SYSTEM_DESIGN.md            # Product scope and system architecture
+Tracks.md                   # Development roadmap
+```
+
+## Technology Stack
+
+### Primary Stack
+
+- **Backend:** ASP.NET Core 10, C#
+- **Mobile:** Flutter and Dart
+- **Operations:** Blazor
+- **Database:** PostgreSQL 16 with PostGIS
+- **Cache:** Redis 7
+- **Realtime:** ASP.NET Core SignalR
+- **Location transport:** MessagePack over SignalR
+- **Infrastructure:** Docker Compose
+- **Testing:** .NET test projects
+
+### TypeScript Parity Workspace
+
+- NestJS API
+- Socket.IO
+- Expo / React Native
+- Next.js operations console
+- pnpm monorepo
+- Vitest
 
 ## Prerequisites
 
-- Flutter and Dart (see the Android SDK 36 setup below for Android builds)
+- Docker Desktop with Docker Compose
 - .NET 10 SDK
-- Docker Desktop with the Compose plugin for the local data/API stack
-- Android Studio for Android SDK management and emulators
+- Flutter SDK
+- Android Studio for Android development
+- JDK 17 for Android builds
+- Android SDK 36
+- pnpm 10 for the TypeScript workspace
 
-## Workspace status
+## Environment Configuration
 
-The original TypeScript workspace remains available for parity comparison:
-- **`apps/api`**: Fully implemented NestJS API matching [dispatch-contracts.md](docs/api/dispatch-contracts.md) (nurses availability, location presence, care quotes, care requests, WebSocket gateway, and atomic first-committed-winner simultaneous offer arbitration).
-- **`apps/worker`**: Dedicated background worker service processing 45s offer expirations, cohort radius widening, stale GPS heartbeat reaping, and arrival watchdog alerts.
-- **`apps/ops-web`**: Next.js 15 operations console for real-time dispatch monitoring, N&MC credential review workbench, and mobile money financial ledger.
-- **`apps/client-mobile`**: Expo Router family booking app with live quote calculations, matching radar, and 4-digit Visit PIN verification.
-- **`apps/nurse-mobile`**: Expo Router nurse partner app with live WebSocket offer alerts, 45s countdown timer, client PIN check-in, and clinical checklist check-out.
-
-## Stack migration status
-
-A replacement ASP.NET Core 10 solution and Blazor operations dashboard are under `apps/dotnet`, with Flutter app implementations under `apps/client-flutter` and `apps/nurse-flutter`. The Flutter family app supports quote/request/status polling; the nurse app supports availability, offer polling, accept/decline, PIN check-in, and visit checkout. These are initial feature ports, not parity-complete replacements. Booking/admin state is still in-memory, family/admin endpoints still need full authorization, dispatch queues are process-local, and payments are not integrated. Live nurse location uses SignalR, while offers and booking status still use HTTP polling. Do not use the migration with real patient data or expose it publicly. The existing Expo/Next/Nest apps remain until feature parity is reached.
-
-The .NET API includes an authenticated SignalR tracking hub, MessagePack binary location frames, Redis latest-location and active-connection caches, a PostgreSQL/PostGIS nearby-nurse repository, and bounded in-process channels for location persistence and shift dispatch. The nurse app stores access tokens in secure storage, derives its subject and role claims from the active session, and sends foreground GPS updates while the nurse is online. The family app can use the device's current location with explicit permission or enter coordinates manually. Nurse API actions require a bearer token; the server derives nurse identity from the validated JWT rather than trusting a client-supplied ID. The JWT `sub` and role are only decoded client-side to select the signed-in profile—the API remains the authority for token validation.
-
-The tracking frame is MessagePack-encoded in Dart and sent as a binary argument over SignalR's MessagePack protocol; the hub bounds and decodes that inner frame before validation, persistence, and broadcasting as `ReceiveLocationUpdate`. Clients should invoke `Heartbeat` at least once per minute to refresh the two-minute active-connection TTL. The nurse client sends heartbeats every 45 seconds. The PostGIS schema is in [001_nurse_locations.sql](apps/dotnet/Nurses.Api/Streaming/Infrastructure/001_nurse_locations.sql). Location and shift validation are deterministic data-quality checks, not an AI model. Dispatch queues remain process-local and volatile, booking/admin state remains in-memory, and offer/booking status screens still use HTTP polling because no SignalR offer/status event contract exists yet. The migration API is development-only; do not expose it publicly or use it with real patient data.
-
-### Local PostGIS, Redis, and API stack
-
-Copy `.env.example` to `.env`, replace both local passwords with independent random hexadecimal values (at least 32 bytes each; hexadecimal avoids connection-string delimiters), and start the services from the repository root in PowerShell:
+Copy the example environment file:
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and set POSTGRES_PASSWORD and REDIS_PASSWORD.
+```
+
+Update `.env` and set independent random hexadecimal values for:
+
+```text
+POSTGRES_PASSWORD
+REDIS_PASSWORD
+```
+
+The API container also supports JWT configuration:
+
+```text
+JWT_AUTHORITY
+JWT_AUDIENCE
+```
+
+Both password values should contain at least 32 bytes of random hexadecimal data.
+
+## Run the .NET API Stack
+
+Start PostgreSQL/PostGIS, Redis, and the ASP.NET Core API:
+
+```powershell
 docker compose up --build --detach
 docker compose ps
+```
+
+Verify the API:
+
+```powershell
 Invoke-WebRequest http://localhost:5262/health
 ```
 
-The API container waits for healthy PostGIS and Redis services. PostgreSQL and Redis data are stored under the ignored `.local` directory; the PostGIS initialization script is applied when the PostgreSQL data directory is first created. Setting `JWT_AUTHORITY` and `JWT_AUDIENCE` in `.env` is required for a real identity provider. The checked-in `.env.example` intentionally does not contain usable credentials. The compose API runs in Development mode to match the current API's explicit development-only guard; this stack is for local work, not production deployment.
+Local service ports:
 
-After connecting the nurse identity provider, call `AuthSessionStore.saveAccessToken` with its access token after successful sign-in. The app requires an unexpired JWT with `sub` and the `Nurse` role. No sign-in UI or identity-provider integration is included in this migration checkpoint, so nurse actions remain disabled until a provider writes a valid session.
+| Service | URL |
+|---|---|
+| API | `http://localhost:5262` |
+| PostgreSQL | `127.0.0.1:5432` |
+| Redis | `127.0.0.1:6379` |
 
-### Flutter and Android SDK 36
+PostgreSQL and Redis data are stored in the ignored `.local` directory.
 
-Use the local API URL below for Flutter Web. For an Android emulator, use `http://10.0.2.2:5262` instead:
+## Run the Flutter Applications
 
-```powershell
-$flutter = Join-Path $env:LOCALAPPDATA 'Programs\flutter\bin\flutter.bat'
-Set-Location apps\client-flutter
-& $flutter pub get
-& $flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:5262
-
-Set-Location ..\nurse-flutter
-& $flutter pub get
-& $flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:5262
-```
-
-The Android projects use Kotlin DSL (`build.gradle.kts`), compile/target SDK 36, minimum SDK 23, and Java 17 source/target compatibility. Install and select JDK 17 for Flutter without changing the machine-wide `JAVA_HOME`:
+### Client application
 
 ```powershell
-winget install --id EclipseAdoptium.Temurin.17.JDK --exact
-$jdk = Get-ChildItem "$env:ProgramFiles\Eclipse Adoptium" -Directory |
-  Where-Object { $_.Name -like 'jdk-17*' } |
-  Sort-Object Name -Descending |
-  Select-Object -First 1
-if ($null -eq $jdk) { throw 'Eclipse Temurin JDK 17 was not found.' }
-$flutter = Join-Path $env:LOCALAPPDATA 'Programs\flutter\bin\flutter.bat'
-& $flutter config --jdk-dir $jdk.FullName
-
-$sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
-& $flutter config --android-sdk $sdk
+Set-Location apps/client-flutter
+flutter pub get
+flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:5262
 ```
 
-If Android SDK Command-line Tools (latest) is not installed, add it in Android Studio under **Tools > SDK Manager > SDK Tools**. Then install SDK 36 and accept the Android licenses:
+For an Android emulator, use:
+
+```text
+http://10.0.2.2:5262
+```
+
+### Nurse application
 
 ```powershell
-$sdkManager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
-& $sdkManager "--sdk_root=$sdk" 'platforms;android-36' 'build-tools;36.0.0' 'platform-tools'
-& $flutter doctor --android-licenses
-& $flutter doctor -v
+Set-Location apps/nurse-flutter
+flutter pub get
+flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:5262
 ```
 
-Validate the current .NET checkpoint with:
+## Run the .NET Tests
+
 ```bash
 dotnet test apps/dotnet/UberForNurses.sln
 ```
 
-## Running the apps
+## Run the TypeScript Workspace
 
-Install all dependencies across the monorepo:
+Install dependencies:
+
 ```bash
 pnpm install
 ```
 
-### 1. Run the NestJS API
+Start individual applications:
+
 ```bash
 pnpm dev:api
-# Or run built server:
-pnpm --filter @nurses/api start
-```
-Default URL: `http://localhost:3000` (Health endpoints at `/health` and `/v1/health`).
-
-### 2. Run the Client Family Mobile App
-```bash
 pnpm dev:client
-```
-Press `a` for Android emulator, `i` for iOS simulator, or scan the QR code using Expo Go.
-
-### 3. Run the Nurse Partner Mobile App
-```bash
 pnpm dev:nurse
-```
-Press `a` for Android emulator, `i` for iOS simulator, or scan the QR code using Expo Go.
-
-### 4. Run the Operations Web Console
-```bash
 pnpm dev:ops
-```
-Access at `http://localhost:3001`.
-
-### 5. Run the Background Job Worker
-```bash
 pnpm dev:worker
 ```
 
-### 6. Verification and quality checks
+Default URLs:
+
+| Application | URL |
+|---|---|
+| NestJS API | `http://localhost:3000` |
+| Operations web | `http://localhost:3001` |
+
+Run workspace checks:
+
 ```bash
-# Run all automated tests
 pnpm test
-
-# Typecheck all packages
 pnpm typecheck
-
-# Build all packages
 pnpm build
 ```
+
+## Android SDK 36 Setup
+
+Install JDK 17:
+
+```powershell
+winget install --id EclipseAdoptium.Temurin.17.JDK --exact
+```
+
+Locate the installed JDK and configure Flutter:
+
+```powershell
+$jdk = Get-ChildItem "$env:ProgramFiles\Eclipse Adoptium" -Directory |
+  Where-Object { $_.Name -like 'jdk-17*' } |
+  Sort-Object Name -Descending |
+  Select-Object -First 1
+
+$flutter = Join-Path $env:LOCALAPPDATA 'Programs\flutter\bin\flutter.bat'
+& $flutter config --jdk-dir $jdk.FullName
+& $flutter config --android-sdk "$env:LOCALAPPDATA\Android\Sdk"
+```
+
+Install Android SDK 36:
+
+```powershell
+$sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$sdkManager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
+
+& $sdkManager "--sdk_root=$sdk" 'platforms;android-36'
+& $sdkManager "--sdk_root=$sdk" 'build-tools;36.0.0'
+& $sdkManager "--sdk_root=$sdk" 'platform-tools'
+& $flutter doctor --android-licenses
+& $flutter doctor -v
+```
+
+The Android projects use Kotlin DSL, compile and target SDK 36, and minimum SDK 23.
+
+## API and Dispatch Contracts
+
+Dispatch behavior, booking states, offer lifecycle, and endpoint contracts are documented in:
+
+- [Dispatch API Contracts](docs/api/dispatch-contracts.md)
+- [System Design](SYSTEM_DESIGN.md)
+- [Development Tracks](Tracks.md)
+
+## Authentication
+
+The Flutter applications expect a valid identity-provider JWT containing:
+
+- `sub` — nurse or user identifier
+- `Nurse` role claim for nurse-only endpoints
+- An unexpired access token
+
+After successful identity-provider sign-in, call `AuthSessionStore.saveAccessToken` with the access token.
+
+## Important Safety Scope
+
+This project is a software MVP for a home-care marketplace. It is not a production clinical system until the following are confirmed:
+
+- Ghana nursing, healthcare, and marketplace regulations
+- Nurse registration and credential verification processes
+- Clinical scope and safeguarding policies
+- Data protection and patient data handling requirements
+- Payment, payout, refund, and reconciliation behavior
+- Emergency and incident response procedures
+- Insurance, liability, and responsible clinical governance
+
+The MVP should not be presented as emergency medical dispatch or clinical triage software.
